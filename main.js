@@ -336,21 +336,25 @@ function wireContextMenu(wc) {
     try { Menu.buildFromTemplate(it).popup(w ? { window: w } : {}); } catch (e) {}
   });
 }
+/* 1.9.21 (v1749) — محمد: «ابدأ مع تشغيل الجهاز ما عليها علامة — ما بعرف شغّالة أو لا» و«القائمة إنكليزي؟». على ويندوز لا يظهر شيءٌ
+   للصندوق غير المؤشَّر، فالحال مكتوبةٌ في الاسم نفسه (مفعّل · مطفأ) — والقائمة بلغة البرنامج (splash.json lang) */
+function trayEn() { try { const m = splashMeta(); return m.lang === 'en'; } catch (e) { return false; } }
+function TL(a, e) { return trayEn() ? e : a; }
 function trayMenu() {
   const auto = app.getLoginItemSettings().openAtLogin;
   return Menu.buildFromTemplate([
-    { label: 'افتح TakeFlow TV', click: showWin },
+    { label: TL('افتح TakeFlow TV', 'Open TakeFlow TV'), click: showWin },
     { type: 'separator' },
-    { label: 'ابدأ مع تشغيل الجهاز', type: 'checkbox', checked: !!auto, click: (it) => {
+    { label: TL('ابدأ مع تشغيل الجهاز', 'Start with the computer') + (auto ? TL(' — مفعّل', ' — on') : TL(' — مطفأ', ' — off')), type: 'checkbox', checked: !!auto, click: (it) => {
         app.setLoginItemSettings({ openAtLogin: !!it.checked, args: ['--hidden'] });
         tray && tray.setContextMenu(trayMenu());
       } },
-    { label: 'افتح مجلّد التنزيلات', click: () => shell.openPath(app.getPath('downloads')) },
+    { label: TL('افتح مجلّد التنزيلات', 'Open the downloads folder'), click: () => shell.openPath(app.getPath('downloads')) },
     /* 1.9.1 (v717) — هذا الجهاز شاشة لوحة الهواء: يُحفظ ويُعاد التشغيل عليه */
-    { label: 'شاشة لوحة الهواء (ملء الشاشة · لا ينام)', type: 'checkbox', checked: SCREEN, click: (it) => setScreen(!!it.checked) },
-    { label: 'المسارات', submenu: pathsMenu() },   /* 1.2 */
+    { label: TL('شاشة لوحة الهواء (ملء الشاشة · لا ينام)', 'On-air board screen (full screen · never sleeps)') + (SCREEN ? TL(' — مفعّل', ' — on') : ''), type: 'checkbox', checked: SCREEN, click: (it) => setScreen(!!it.checked) },
+    { label: TL('المسارات', 'Paths'), submenu: pathsMenu() },   /* 1.2 */
     { type: 'separator' },
-    { label: 'خروج', click: () => { quitting = true; app.quit(); } },
+    { label: TL('خروج', 'Quit'), click: () => { quitting = true; app.quit(); } },
   ]);
 }
 function setScreen(on) {
@@ -369,8 +373,8 @@ function setScreen(on) {
 /* 1.2 — الجذر ومجلّد Avid يُختاران بنافذة النظام ويُحفظان في إعداد المستخدم (userData/config.json) — لا تحرير JSON باليد */
 function pathsMenu() {
   return [
-    { label: 'جذر المسارات التلقائيّة…' + (MEDIA.root ? '  (' + MEDIA.root + ')' : ''), click: () => pickFolder('root') },
-    { label: 'مجلّد مراقبة Avid…' + (MEDIA.avidWatch ? '  (' + MEDIA.avidWatch + ')' : ''), click: () => pickFolder('avidWatch') },
+    { label: TL('جذر المسارات التلقائيّة…', 'Automatic paths root…') + (MEDIA.root ? '  (' + MEDIA.root + ')' : ''), click: () => pickFolder('root') },
+    { label: TL('مجلّد مراقبة Avid…', 'Avid watch folder…') + (MEDIA.avidWatch ? '  (' + MEDIA.avidWatch + ')' : ''), click: () => pickFolder('avidWatch') },
   ];
 }
 async function pickFolder(key) {
@@ -905,7 +909,7 @@ ipcMain.on('tf-boot', (ev, o) => {
     clearTimeout(bootSoft); clearTimeout(bootHard); bootSoft = bootHard = null; }
   else st.login = false;
   splashSend(st);
-  if (stage === 'data' || stage === 'ready') { if (st.name) splashMetaSave({ name: st.name, lang: st.lang || 'ar', tz: st.tz || 'Asia/Beirut' }); clearTimeout(loginSafe); }
+  if (stage === 'data' || stage === 'ready') { if (st.name) { const _l0 = trayEn(); splashMetaSave({ name: st.name, lang: st.lang || 'ar', tz: st.tz || 'Asia/Beirut' }); if (_l0 !== trayEn()) { try { if (tray) tray.setContextMenu(trayMenu()); } catch (e) {} } } clearTimeout(loginSafe); }   /* 1.9.21 — لغة البرنامج تصل القائمة */
   else if (st.login) splashMetaSave({ name: '' });
   if (stage === 'ready') bootShow('ready');
   else if (stage === 'auth' && o.show === true) bootShow('page');
@@ -1011,7 +1015,7 @@ ipcMain.handle('tf-splash-photos', async (ev, o) => {
 ipcMain.on('tf-splash-cmd', (ev, o) => {
   if (!isSplash(ev)) return;
   const c = String((o && o.cmd) || '');
-  if (c === 'lang') { const l = o && o.lang === 'en' ? 'en' : 'ar'; splashLangWant = l; splashMetaSave({ lang: l }); splashSend({ lang: l }); try { if (win && !win.isDestroyed()) win.webContents.send('tf-splash-lang', { lang: l }); } catch (e) {} return; }   /* 1.9.10 (v959) — اللغة من شاشة البداية */
+  if (c === 'lang') { const l = o && o.lang === 'en' ? 'en' : 'ar'; splashLangWant = l; splashMetaSave({ lang: l }); splashSend({ lang: l }); try { if (win && !win.isDestroyed()) win.webContents.send('tf-splash-lang', { lang: l }); } catch (e) {} try { if (tray) tray.setContextMenu(trayMenu()); } catch (e) {} /* 1.9.21 — القائمة بجانب الساعة بلغتها */ return; }   /* 1.9.10 (v959) — اللغة من شاشة البداية */
   if (c === 'retry') { bootFailed = false; clearTimeout(loginSafe); try { if (win && !win.isDestroyed()) win.loadURL(SCREEN ? screenUrl() : CFG.url); } catch (e) {} }
   else if (c === 'open') bootShow('user');
   else if (c === 'quit') { quitting = true; app.quit(); }
@@ -1457,7 +1461,7 @@ ipcMain.handle('tf-agent-scan', async (ev) => {
   return { ok: true, day, on: AGENT.on, files };
 });
 ipcMain.handle('tf-desk-caps', (ev) => fromApp(ev)
-  ? { v: '1.9.19', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
+  ? { v: '1.9.21', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
   : {});
 /* 1.9.1 (v715) — «أعد التسمية» من تقرير الاستلام: في المجلّد نفسه وحده داخل جذر المصدر · اسمٌ آمن بلا مسار ولا امتدادٍ آخر ·
    لا يكتب فوق ملفٍّ موجود. الوكيل يرى الاسم الجديد في دورته التالية فيستلمه بقاعدته. */
@@ -1801,11 +1805,16 @@ async function llmFetch(p, o, ms) {
 }
 /* 1.9.4 (v743) — سبب فشل التنزيل بدقّة. كان كلّ فشلٍ «غير مثبّت» — فيظنّ المحرّر أنّ Ollama نفسه لم يُثبَّت:
    اسمٌ ليس في مكتبة Ollama (404 · manifest) → no_such_model · نموذجٌ يحتاج Ollama أحدث (412 · newer version) → old_ollama */
-const LLM_PULL_CODES = new Set(['no_such_model', 'old_ollama', 'failed']);
+const LLM_PULL_CODES = new Set(['no_such_model', 'old_ollama', 'net', 'disk', 'failed']);
+/* 1.9.20 (v1742) — محمد: «تعذّر تنزيل qwen3:14b — هذا الاسم غير موجود في مكتبة Ollama». الاسم صحيح: Ollama يكتب «pull model manifest: …»
+   في كلّ فشلٍ يبدأ من سجلّ المكتبة، ومنه انقطاع الشبكة (dial tcp · no such host · timeout · TLS · proxy) — فكانت «manifest» تُقرأ «الاسم غير موجود».
+   الآن: الشبكة أوّلاً (net) ثمّ المساحة (disk) ثمّ «أحدث من Ollama» ثمّ «غير موجود» وحده حين يقوله Ollama صراحةً (file does not exist · 404) */
 function llmPullErr(t, status) {
   const s = String(t || '');
+  if (/dial tcp|no such host|lookup |i\/o timeout|timed? ?out|deadline exceeded|connection (refused|reset)|network is unreachable|tls|x509|certificate|proxy|EOF\b|ECONNREFUSED|ENOTFOUND|EAI_AGAIN/i.test(s)) return 'net';
+  if (/no space left|not enough (disk )?space|disk (is )?full|ENOSPC/i.test(s)) return 'disk';
   if (status === 412 || /newer version|\b412\b/i.test(s)) return 'old_ollama';
-  if (status === 404 || /not found|manifest|does not exist/i.test(s)) return 'no_such_model';
+  if (status === 404 || /file does not exist|does not exist|not found/i.test(s)) return 'no_such_model';
   return 'failed';
 }
 /* لا نصّ خطأٍ خام إلى الصفحة — رمزٌ تقوله بلغتها */
