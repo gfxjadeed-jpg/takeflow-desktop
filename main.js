@@ -340,13 +340,18 @@ function wireContextMenu(wc) {
    للصندوق غير المؤشَّر، فالحال مكتوبةٌ في الاسم نفسه (مفعّل · مطفأ) — والقائمة بلغة البرنامج (splash.json lang) */
 function trayEn() { try { const m = splashMeta(); return m.lang === 'en'; } catch (e) { return false; } }
 function TL(a, e) { return trayEn() ? e : a; }
+/* 1.9.22 (v1784) — محمد: «قصة التفعيل وقت الإقلاع ما عم تتعلّم». على ويندوز تُقرأ «ابدأ مع تشغيل الجهاز» بالوسائط نفسها التي حُفظت بها:
+   كانت تُحفظ بـ--hidden وتُقرأ بلا وسائط فتعود «مطفأ» وهي مفعّلة، ولا تبقى علامتها في القائمة ولا في شاشة البداية.
+   الآن قراءةٌ واحدة تعرف الطريقتين (المخفيّة · وشاشة لوحة الهواء الظاهرة) وكتابةٌ واحدة تمحو الأخرى فلا يبقى تسجيلان */
+function autoOn() { for (const a of [['--hidden'], []]) { try { if (app.getLoginItemSettings({ args: a }).openAtLogin) return true; } catch (e) {} } return false; }
+function autoSet(on) { try { app.setLoginItemSettings({ openAtLogin: false, args: on ? [] : ['--hidden'] }); } catch (e) {} app.setLoginItemSettings({ openAtLogin: !!on, args: on ? ['--hidden'] : [] }); }
 function trayMenu() {
-  const auto = app.getLoginItemSettings().openAtLogin;
+  const auto = autoOn();
   return Menu.buildFromTemplate([
     { label: TL('افتح TakeFlow TV', 'Open TakeFlow TV'), click: showWin },
     { type: 'separator' },
     { label: TL('ابدأ مع تشغيل الجهاز', 'Start with the computer') + (auto ? TL(' — مفعّل', ' — on') : TL(' — مطفأ', ' — off')), type: 'checkbox', checked: !!auto, click: (it) => {
-        app.setLoginItemSettings({ openAtLogin: !!it.checked, args: ['--hidden'] });
+        autoSet(!!it.checked);
         tray && tray.setContextMenu(trayMenu());
       } },
     { label: TL('افتح مجلّد التنزيلات', 'Open the downloads folder'), click: () => shell.openPath(app.getPath('downloads')) },
@@ -873,7 +878,7 @@ function splashOpen() {
 function splashSend(o) {
   splashLast = Object.assign({}, splashLast, (o && typeof o === 'object') ? o : {});
   if (!SPLASH || SPLASH.isDestroyed()) return false;
-  let auto = false; try { auto = !!app.getLoginItemSettings().openAtLogin; } catch (e) {}
+  let auto = false; try { auto = autoOn(); } catch (e) {}
   try { SPLASH.webContents.send('tf-splash-state', Object.assign({}, splashLast, { version: app.getVersion(), autostart: auto })); return true; } catch (e) { return false; }
 }
 function splashClose() { const s = SPLASH; SPLASH = null; try { if (s && !s.isDestroyed()) s.destroy(); } catch (e) {} }
@@ -1020,7 +1025,7 @@ ipcMain.on('tf-splash-cmd', (ev, o) => {
   else if (c === 'open') bootShow('user');
   else if (c === 'quit') { quitting = true; app.quit(); }
   else if (c === 'autostart') {
-    try { app.setLoginItemSettings({ openAtLogin: o && o.on === true, args: ['--hidden'] }); if (tray) tray.setContextMenu(trayMenu()); } catch (e) { console.error('autostart', e.message); }
+    try { autoSet(o && o.on === true); if (tray) tray.setContextMenu(trayMenu()); } catch (e) { console.error('autostart', e.message); }
     splashSend({});
   }
 });
@@ -1461,7 +1466,7 @@ ipcMain.handle('tf-agent-scan', async (ev) => {
   return { ok: true, day, on: AGENT.on, files };
 });
 ipcMain.handle('tf-desk-caps', (ev) => fromApp(ev)
-  ? { v: '1.9.21', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
+  ? { v: '1.9.23', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
   : {});
 /* 1.9.1 (v715) — «أعد التسمية» من تقرير الاستلام: في المجلّد نفسه وحده داخل جذر المصدر · اسمٌ آمن بلا مسار ولا امتدادٍ آخر ·
    لا يكتب فوق ملفٍّ موجود. الوكيل يرى الاسم الجديد في دورته التالية فيستلمه بقاعدته. */
@@ -2229,6 +2234,7 @@ ipcMain.handle('tf-sys', async (ev) => {
    تبقى في ذاكرة التشغيل وحدها (تُطلب من جديد بعد إعادة التشغيل). كلّ القنوات من صفحة المحطّة وحدها (fromApp). */
 const inews = require('./inews.js');
 const INEWS = { cfg: null, pw: '', timer: null, running: false, polls: 0, lastAt: 0, lastOk: null, lastError: '', host: '', counts: [] };
+INEWS.cache = new Map(); INEWS.finding = false;   /* 1.9.23 (v1793) — cache: قصصٌ لم يتغيّر ملفّها · finding: اكتشافٌ يعمل */
 const IN_HOST = /^[A-Za-z0-9.-]{1,120}(?::\d{1,5})?$/;
 const IN_Q = /^[A-Za-z0-9._-]{1,64}$/;
 const IN_MAT = /^[a-z0-9-]{1,40}$/;
@@ -2256,16 +2262,17 @@ function inValid(o, base) {
   const matField = String(pick('matField') == null || pick('matField') === '' ? 'video-id' : pick('matField')).trim().toLowerCase();
   if (!IN_MAT.test(matField)) return { error: 'bad_mat' };
   const on = o.on === undefined ? !!base.on : o.on === true;
-  return { cfg: { hosts, user, queues, everyMs, matField, on } };
+  const body = o.body === undefined ? !!base.body : o.body === true;   /* 1.9.23 (v1794) — «انقل نصّ القصص» من إعداد المحطّة */
+  return { cfg: { hosts, user, queues, everyMs, matField, on, body } };
 }
 function inState() {
   const c = INEWS.cfg || { hosts: [], user: '', queues: [], everyMs: 10000, matField: 'video-id', on: false };
   return { on: !!(INEWS.timer), hosts: c.hosts.slice(), user: c.user, queues: c.queues.map((q) => ({ q: q.q, bulletin: q.bulletin })), everyMs: c.everyMs, matField: c.matField,
-    hasPassword: !!INEWS.pw, canStore: credCan(), lastAt: INEWS.lastAt, lastOk: INEWS.lastOk, lastError: INEWS.lastError, host: INEWS.host, polls: INEWS.polls, running: INEWS.running, counts: INEWS.counts };
+    hasPassword: !!INEWS.pw, body: !!c.body, canStore: credCan(), lastAt: INEWS.lastAt, lastOk: INEWS.lastOk, lastError: INEWS.lastError, host: INEWS.host, polls: INEWS.polls, running: INEWS.running, counts: INEWS.counts };
 }
 function inSave() {
   const c = INEWS.cfg; if (!c) return;
-  agSaveCfg({ inews: { hosts: c.hosts, user: c.user, password: inEnc(INEWS.pw), queues: c.queues, everyMs: c.everyMs, matField: c.matField, on: !!c.on } });
+  agSaveCfg({ inews: { hosts: c.hosts, user: c.user, password: inEnc(INEWS.pw), queues: c.queues, everyMs: c.everyMs, matField: c.matField, on: !!c.on, body: !!c.body } });
 }
 function inSend(snap) { try { if (win && !win.isDestroyed()) win.webContents.send('tf-inews-rundown', snap); } catch (e) {} }
 /* دورةٌ واحدة: اتصالٌ واحد وكلّ الطوابير — وإن كانت دورةٌ ما زالت تعمل تُترك هذه */
@@ -2275,7 +2282,7 @@ async function inTick() {
   const bridge = seg(require('os').hostname() || '', 60);
   let out;
   try {
-    const snap = await inews.pollOnce({ hosts: c.hosts, user: c.user, password: INEWS.pw, queues: c.queues, matField: c.matField });
+    const snap = await inews.pollOnce({ hosts: c.hosts, user: c.user, password: INEWS.pw, queues: c.queues, matField: c.matField, cache: INEWS.cache, withBody: !!c.body });
     out = Object.assign({ bridge, everyMs: c.everyMs }, snap);
   } catch (e) {
     out = { at: Date.now(), ok: false, error: String((e && e.message) || e), bridge, everyMs: c.everyMs, host: '', results: [] };
@@ -2315,7 +2322,7 @@ ipcMain.handle('tf-inews-set', (ev, o) => {
     INEWS.pw = p;   /* كلمةٌ فارغة تُبقي المحفوظة */
   }
   if (v.cfg.on && !(v.cfg.hosts.length && v.cfg.user && INEWS.pw && v.cfg.queues.length)) return Object.assign({ ok: false, error: 'incomplete' }, inState());
-  INEWS.cfg = v.cfg; inSave();
+  INEWS.cfg = v.cfg; inSave(); INEWS.cache.clear();   /* 1.9.23 — إعدادٌ جديد (حقل المادّة أو الطوابير): الذاكرة تُبنى من جديد */
   if (v.cfg.on) inStart(); else inStop();
   return Object.assign({ ok: true }, inState());
 });
@@ -2338,4 +2345,22 @@ ipcMain.handle('tf-inews-test', async (ev, o) => {
     return { ok: !!snap.ok, error: snap.ok ? '' : (snap.error || 'failed'), host: snap.host || '', at: snap.at, bytes: snap.bytes,
       results: (snap.results || []).map((r) => ({ queue: r.queue, bulletin: r.bulletin, ok: r.ok, n: r.n, skipped: r.skipped, error: r.error, subQueues: r.subQueues })) };
   } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+});
+/* 1.9.23 (v1793) — «اكتشف النشرات»: المجلّدات تحت SHOW ورن داون كلّ نشرة ورأسه، بالمضيفين والحساب المرسَلين فوق المحفوظ.
+   قراءةٌ وحدها بلا مؤقّت، واكتشافٌ واحد في المرّة. الخطأ بخطوته (login · net · root · pasv) لتقول الصفحة أين المشكلة وكيف تُصلح. */
+const IN_ROOT = /^[A-Za-z0-9._-]{1,64}$/;
+ipcMain.handle('tf-inews-discover', async (ev, o) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  o = (o && typeof o === 'object') ? o : {};
+  const v = inValid(Object.assign({}, o, { queues: [] }), Object.assign({}, INEWS.cfg || {}, { queues: [] }));
+  if (v.error) return { ok: false, error: v.error };
+  const root = String(o.root == null || o.root === '' ? 'SHOW' : o.root).trim().toUpperCase();
+  if (!IN_ROOT.test(root)) return { ok: false, error: 'bad_root' };
+  const pw = (o.password !== undefined && o.password !== '') ? String(o.password).slice(0, IN_LIMITS.password) : INEWS.pw;
+  if (!(v.cfg.hosts.length && v.cfg.user && pw)) return { ok: false, error: 'incomplete' };
+  if (INEWS.finding) return { ok: false, error: 'busy' };
+  INEWS.finding = true;
+  try { return await inews.discover({ hosts: v.cfg.hosts, user: v.cfg.user, password: pw, root }); }
+  catch (e) { return { ok: false, step: 'net', error: String((e && e.message) || e).slice(0, 200) }; }
+  finally { INEWS.finding = false; }
 });

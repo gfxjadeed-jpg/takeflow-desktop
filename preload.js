@@ -51,6 +51,8 @@ const inewsArg = (o) => {
   if (o.everyMs !== undefined) out.everyMs = Number(o.everyMs);
   if (o.matField !== undefined) out.matField = String(o.matField || '').slice(0, 60);
   if (o.on !== undefined) out.on = o.on === true;
+  if (o.root !== undefined) out.root = String(o.root || '').slice(0, 80);
+  if (o.body !== undefined) out.body = o.body === true;   /* 1.9.23 (v1794) — «انقل نصّ القصص» */   /* 1.9.23 — المجلّد الرئيسيّ للاكتشاف */
   return out;
 };
 contextBridge.exposeInMainWorld('tfDesktop', {
@@ -107,6 +109,7 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   inewsState: () => ipcRenderer.invoke('tf-inews-state'),
   inewsTest: (o) => ipcRenderer.invoke('tf-inews-test', inewsArg(o)),
   inewsStop: () => ipcRenderer.invoke('tf-inews-stop'),
+  inewsDiscover: (o) => ipcRenderer.invoke('tf-inews-discover', inewsArg(o)),   /* 1.9.23 (v1793) — اكتشف النشرات */
   /* 1.9.14 (v1018) — النسخ الاحتياطيّ اليوميّ إلى مجلّد الأدمن */
   backup: {
     pick: () => ipcRenderer.invoke('tf-backup-pick'),

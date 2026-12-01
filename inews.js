@@ -264,13 +264,17 @@ function storyOf(item, nsml, matKey) {
     mat: String((matKey && f[matKey]) || '').trim().toUpperCase(), floated: !!item.floated, modified: item.modified, words, est: Math.round(words / 2.5), cues,
   };
 }
-/* pollOnce({ hosts, user, password, queues: [{ q, bulletin }], matField, connectMs, cmdMs, log })
-   ← { at, ok, error, host, bytes, results: [{ queue, bulletin, ok, error, n, skipped, subQueues, stories }] } */
+/* pollOnce({ hosts, user, password, queues: [{ q, bulletin }], matField, connectMs, cmdMs, log, cache })
+   ← { at, ok, error, host, bytes, cached, results: [{ queue, bulletin, ok, error, n, skipped, subQueues, stories }] }
+   1.9.23 (v1793) — cache (Map): القصّة التي لم يتغيّر ملفّها (المعرّف:الموقع، والموقع يتغيّر مع كلّ تعديل) لا تُقرأ ثانيةً —
+   دورةٌ أسرع بكثير على رن داون من مئة قصّة؛ وما لم يظهر في الدورة يُحذف من الذاكرة. */
 async function pollOnce(opts) {
   const o = opts || {}; const at = Date.now();
   const queues = (Array.isArray(o.queues) ? o.queues : []).map((x) => (typeof x === 'string' ? { q: x, bulletin: '' } : { q: String((x && x.q) || ''), bulletin: String((x && x.bulletin) || '') })).filter((x) => x.q);
   const matKey = camel(o.matField || 'video-id');
-  const snap = { at, ok: false, error: '', host: '', bytes: 0, results: [] };
+  const snap = { at, ok: false, error: '', host: '', bytes: 0, cached: 0, results: [] };
+  const cache = (o.cache && typeof o.cache.get === 'function') ? o.cache : null; const seen = new Set();
+  const withBody = o.withBody === true;   /* 1.9.23 (v1794) */
   if (!queues.length) { snap.error = 'no_queues'; return snap; }
   let c;
   try { c = await connect(o); }
@@ -287,26 +291,190 @@ async function pollOnce(opts) {
       try { const txt = await c.list(budget); budget -= Buffer.byteLength(txt); snap.bytes += Buffer.byteLength(txt); items = parseList(txt, at); }
       catch (e) { r.error = String((e && e.message) || e); if (e.code === 'ECLOSED' || e.code === 'ETIMEOUT') throw e; continue; }
       r.subQueues = items.subQueues.slice(0, 50);
+      const head = [];   /* 1.9.23 (v1794) — رأس الرن داون من أوائل قصصه: اسم النشرة · المنتج · المخرج · البداية */
       if (items.length > MAX_STORIES) { r.skipped += items.length - MAX_STORIES; items = items.slice(0, MAX_STORIES); }
       for (const it of items) {
+        const ck = matKey + (withBody ? '|b|' : '|') + it.file;
+        if (cache && cache.has(ck)) { seen.add(ck); const cs = cache.get(ck); r.stories.push(Object.assign({}, cs, { floated: !!it.floated, modified: it.modified, slug: it.storyName || cs.slug })); head.push({ item: it, nsml: { fields: cs._f || {} } }); snap.cached++; continue; }
         if (budget <= 0) { r.skipped++; r.error = r.error || 'bytes_cap'; continue; }
         try {
           const txt = await c.retr(it.file, budget);
           const n = Buffer.byteLength(txt); budget -= n; snap.bytes += n;
-          r.stories.push(storyOf(it, parseNsml(txt), matKey));
+          const ns = parseNsml(txt), sty = storyOf(it, ns, matKey);
+          sty.kind = storyKind(it, ns.fields); sty.writer = String(ns.fields.writer || ns.fields.reporter || '').trim().slice(0, 60);
+          if (withBody) sty.text = storyText(ns);
+          Object.defineProperty(sty, '_f', { value: ns.fields, enumerable: false });   /* الحقول للرأس وحده — لا تخرج في اللقطة */
+          r.stories.push(sty); head.push({ item: it, nsml: ns });
+          if (cache) { cache.set(ck, sty); seen.add(ck); }
         } catch (e) {
           if (e.code === 'ECLOSED' || e.code === 'ETIMEOUT') throw e;
           r.skipped++;   /* قصّةٌ واحدة تعذّرت: تُترك ويُعدّ، والباقي يصل */
         }
       }
       r.n = r.stories.length; r.ok = true;
+      r.header = headerOf(head.slice(0, 8));
+      r.stories.forEach((st) => { if (!st.kind && r.header.name && !st.page && st.title === r.header.name) st.kind = 'hdr'; });   /* سطر اسم النشرة رأسٌ أيضاً */
     }
     snap.ok = true;
   } catch (e) {
     snap.error = String((e && e.message) || e); snap.code = e && e.code;
     snap.ok = snap.results.some((r) => r.ok);
   } finally { await c.quit(); }
+  if (cache && snap.ok) for (const k of Array.from(cache.keys())) if (!seen.has(k)) cache.delete(k);
   return snap;
 }
 
+/* ═══ 1.9.23 (v1793) — «اكتشف النشرات»: المجلّدات تحت SHOW، ورن داون كلّ مجلّد، ورأسه ═══
+   محمد: «لازم يقرأ كل النشرات… ممكن حدا يغيّر اسم… نشرة 7:45 مسجّلة عنده 18… بالـ24 مش بالـ12».
+   في iNews المحطّة: SHOW ← مجلّدٌ لكلّ نشرة (14H30 · 20H00 · 530PM · NOON …) ← فيه الرن داون (RUNDOWN-ALL · RUNDOWN-ALL-… · RUNDOWN)
+   وطوابير لا تُقرأ (MASTER · HOLD · SAVE · CG · SS · VIDEO · PILOT · BUMPERS · ARCHIVE). اسم المجلّد تلميحٌ لا أكثر:
+   مجلّد 23H30 قد يحمل رن داون السابعة وأربعين دقيقة — فالرأس هو المرجع: اسم النشرة في أوّل قصّة، وأسطر Date: · Producer: ·
+   P.A: · Director: قيمتها في FORMAT، والبداية في BACKTIME بنظام اثنتي عشرة ساعة (فتُعلَّم «غير مؤكّدة» وتُحسم في الموقع
+   بمواعيد نشرات المحطّة). يقرأ ولا يكتب، ولا يُخرج نصّ قصّة. */
+/* 1.9.23 (v1794) — نصّ القصّة لمن شغّل «انقل نصّ القصص» في إعداد المحطّة (withBody) — دالّةٌ وحدها خارج storyOf الذي لا يُخرج النصّ */
+const MAX_TEXT = 8000;
+function storyText(nsml) { return String((nsml && nsml.body) || '').slice(0, MAX_TEXT); }
+/* نوع السطر في الرن داون: سطر رأس (Date: · Producer: …) أو قصّة العناوين أو قصّةٌ عاديّة */
+function storyKind(item, f) {
+  const title = String((f && f.title) || (item && item.storyName) || '').trim(), slug = String((item && item.storyName) || '').trim();
+  if (headLabel(title) || headLabel(slug)) return 'hdr';
+  if (/^(headlines|العناوين)$/i.test(title) || /^headlines$/i.test(slug)) return 'hl';
+  return '';
+}
+const SKIP_Q = /(SAVE|MASTER|HOLD|BUMPER|PILOT|ARCHIV|BACKUP|TEMP|TRASH)/i;
+const SKIP_EXACT = new Set(['CG', 'SS', 'VIDEO', 'OLD']);
+/* اسم مجلّدٍ ← دقائق اليوم (0–1439) أو null: 14H30 · 19H · 530PM · 10PM · 6AM · 1130AM · 19:45 · 2000 · NOON · MIDNIGHT */
+function parseShowTime(name) {
+  const s = String(name || '').trim().toUpperCase();
+  if (!s) return null;
+  const hm = (h, m) => (h >= 0 && h < 24 && m >= 0 && m < 60 ? h * 60 + m : null);
+  const ap = (h, m, p) => (h >= 1 && h <= 12 && m >= 0 && m < 60 ? (h % 12 + (p === 'PM' ? 12 : 0)) * 60 + m : null);
+  const one = (t) => {
+    if (/^(NOON|MIDDAY)$/.test(t)) return 720;
+    if (t === 'MIDNIGHT') return 0;
+    let m = /^(\d{1,2})H(\d{2})?$/.exec(t); if (m) return hm(+m[1], m[2] ? +m[2] : 0);
+    m = /^(\d{1,2})(\d{2})?(AM|PM)$/.exec(t); if (m) return ap(+m[1], m[2] ? +m[2] : 0, m[3]);
+    m = /^(\d{1,2})[:.](\d{2})\s*(AM|PM)?$/.exec(t); if (m) return m[3] ? ap(+m[1], +m[2], m[3]) : hm(+m[1], +m[2]);
+    return undefined;
+  };
+  const w = one(s); if (w !== undefined) return w;
+  if (/^([01]\d|2[0-3])[0-5]\d$/.test(s)) return hm(+s.slice(0, 2), +s.slice(2));   /* أربعة أرقام: الاسم كلّه وحده (ELECTIONS-2018 ليست 20:18) */
+  for (const t of s.split(/[\s_-]+/)) { if (/^\d{4}$/.test(t)) continue; const v = one(t); if (v !== undefined && v !== null) return v; }
+  return null;
+}
+/* BACKTIME ← { min, sure, raw }: 19:42 و 0:15 مؤكّدان · 7:42 PM مؤكَّد · 7:42:20 بلا AM/PM غير مؤكَّد (7:42 أو 19:42) */
+function parseClock(raw) {
+  const s = String(raw == null ? '' : raw).trim().toUpperCase();
+  const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/.exec(s); if (!m) return null;
+  let h = +m[1]; const mi = +m[2];
+  if (mi > 59 || h > 23) return null;
+  if (m[4]) { if (h < 1 || h > 12) return null; h = h % 12 + (m[4] === 'PM' ? 12 : 0); return { min: h * 60 + mi, sure: true, raw: s }; }
+  return { min: h * 60 + mi, sure: h === 0 || h >= 13, raw: s };
+}
+function rundownRank(n) {
+  const s = String(n || '').toUpperCase();
+  if (!s || SKIP_EXACT.has(s) || SKIP_Q.test(s)) return 0;
+  if (s === 'RUNDOWN-ALL') return 5;
+  if (/^RUNDOWN-ALL/.test(s)) return 4;
+  if (s === 'RUNDOWN') return 3;
+  if (/^RUNDOWN/.test(s)) return 2;
+  if (/RUNDOWN/.test(s)) return 1;
+  return 0;
+}
+/* أسماء الطوابير داخل مجلّد ← { pick, alts (بالترتيب), skipped } */
+function pickRundown(children) {
+  const list = (Array.isArray(children) ? children : []).map(String);
+  const c = list.map((n, i) => ({ n, i, r: rundownRank(n) })).filter((x) => x.r > 0).sort((a, b) => b.r - a.r || a.i - b.i);
+  return { pick: c.length ? c[0].n : '', alts: c.map((x) => x.n), skipped: list.filter((n) => !rundownRank(n)) };
+}
+const HEAD_LABELS = [['date', /^(date|التاريخ)$/i], ['producer', /^(producer|المنتج|المنتجة)$/i], ['pa', /^(p\.?\s?a\.?|مساعد(ة)? (ال)?(منتج|إنتاج))$/i], ['director', /^(director|المخرج|المخرجة)$/i]];
+const HEAD_META = /^(pageNumber|modifyDate|modBy|modified|backTime|read|vt|total|cg|approve|status|ch|airDate|lastWords|title)$/i;
+function headLabel(v) {
+  const s = String(v == null ? '' : v).trim().replace(/\*+$/, '').replace(/\s*:+\s*$/, '');
+  for (const [k, re] of HEAD_LABELS) if (re.test(s)) return k;
+  return '';
+}
+/* رأس الرن داون من أوائل قصصه — list: [{ item: { identifier, storyName }, nsml }] */
+function headerOf(list) {
+  const h = { name: '', date: '', producer: '', pa: '', director: '', start: null, headlines: '' };
+  (Array.isArray(list) ? list : []).forEach((x, i) => {
+    const it = (x && x.item) || {}, f = (x && x.nsml && x.nsml.fields) || {};
+    const title = String(f.title || it.storyName || '').trim(), slug = String(it.storyName || '').trim();
+    if (!h.start) { const bk = Object.keys(f).find((k) => /^back-?time$/i.test(k)); const c = bk ? parseClock(f[bk]) : null; if (c) h.start = c; }
+    /* سطر الرأس: في العنوان أو الاسم المختصر، أو قيمةٌ تنتهي بنقطتين — لا «MOD BY: pa» */
+    let lab = headLabel(title) || headLabel(slug), labKey = 'title';
+    if (!lab) for (const k of Object.keys(f)) { const v = String(f[k] || '').trim(); if (/:\s*$/.test(v) && headLabel(v)) { lab = headLabel(v); labKey = k; break; } }
+    if (lab) {
+      if (!h[lab]) {
+        const pick = (f.format && !headLabel(f.format)) ? f.format
+          : (Object.keys(f).map((k) => [k, String(f[k] || '').trim()]).find(([k, v]) => v && k !== labKey && !HEAD_META.test(k) && !headLabel(v) && !parseClock(v)) || [])[1];
+        h[lab] = String(pick || '').trim().slice(0, 80);
+      }
+      return;
+    }
+    if (/^(headlines|العناوين)$/i.test(title) || /^headlines$/i.test(slug)) { if (!h.headlines) h.headlines = String(it.identifier || ''); return; }
+    if (!h.name && i < 3 && !String(f.pageNumber || '').trim() && title) h.name = title.slice(0, 80);
+  });
+  return h;
+}
+/* discover({ hosts, user, password, root = 'SHOW', headN = 8, maxFolders = 40, budgetMs = 90000, connectMs, cmdMs })
+   ← { at, ok, step, code, error, host, root, folders, cut, ms, shows: [{ folder, time, queue, rundown, alts, skipped, n, header, error }] }
+   step: login (اسمٌ أو كلمة مرورٍ خاطئة) · net (العنوان لا يجيب) · root (المجلّد الرئيسيّ غير موجود أو ممنوع) · pasv (قناة البيانات لا تُفتح) · server */
+async function discover(opts) {
+  const o = opts || {}; const t0 = Date.now();
+  const root = String(o.root || 'SHOW').trim().toUpperCase();
+  const headN = Math.max(1, Math.min(12, Number(o.headN) || 8)), maxF = Math.max(1, Math.min(60, Number(o.maxFolders) || 40)), budgetMs = Number(o.budgetMs) || 90000;
+  const out = { at: t0, ok: false, step: '', code: '', error: '', host: '', root, folders: 0, cut: false, ms: 0, shows: [] };
+  const dataErr = (e) => !/^E\d{3}$/.test(String((e && e.code) || '')) && (e && e.code) !== 'ECLOSED';
+  const fail = (step, e) => { out.step = step; out.code = String((e && e.code) || ''); out.error = String((e && e.message) || e || '').slice(0, 200); out.ms = Date.now() - t0; return out; };
+  let c;
+  try { c = await connect(o); }
+  catch (e) { const k = String((e && e.code) || ''); return fail(k === 'E530' ? 'login' : /^E\d{3}$/.test(k) ? 'server' : 'net', e); }
+  out.host = c.host;
+  try {
+    try { await c.cwd(root); } catch (e) { if (e.code === 'ECLOSED' || e.code === 'ETIMEOUT') return fail('net', e); return fail('root', e); }
+    let top;
+    try { top = parseList(await c.list(), t0); } catch (e) { return fail(dataErr(e) ? 'pasv' : 'server', e); }
+    out.folders = top.subQueues.length;
+    for (const fd of top.subQueues.slice(0, maxF)) {
+      if (Date.now() - t0 > budgetMs) { out.cut = true; break; }
+      const sh = { folder: fd, time: parseShowTime(fd), queue: '', rundown: '', alts: [], skipped: [], n: 0, header: null, error: '' };
+      out.shows.push(sh);
+      try {
+        await c.cwd(root + '.' + fd);
+        const p = pickRundown(parseList(await c.list(), t0).subQueues);
+        sh.alts = p.alts; sh.skipped = p.skipped;
+        if (!p.alts.length) { sh.error = 'no_rundown'; continue; }
+        /* أوّل رن داون فيه قصص بالترتيب — وإن كانت كلّها فارغة فالأوّل */
+        let items = null, at = '';
+        for (const q of p.alts) {
+          at = root + '.' + fd + '.' + q; await c.cwd(at);
+          const its = parseList(await c.list(), t0);
+          if (!items || its.length) { items = its; sh.rundown = q; }
+          if (its.length) break;
+        }
+        sh.queue = root + '.' + fd + '.' + sh.rundown; sh.n = items.length;
+        if (!items.length) continue;
+        if (at !== sh.queue) await c.cwd(sh.queue);
+        const head = [];
+        for (const it of items.slice(0, headN)) {
+          try { head.push({ item: it, nsml: parseNsml(await c.retr(it.file, 262144)) }); }
+          catch (e) { if (e.code === 'ECLOSED' || e.code === 'ETIMEOUT') throw e; }
+        }
+        sh.header = headerOf(head);
+      } catch (e) {
+        if (e.code === 'ECLOSED' || e.code === 'ETIMEOUT') { sh.error = 'net'; throw e; }
+        sh.error = String((e && e.message) || e).slice(0, 160);
+      }
+    }
+    out.ok = true;
+  } catch (e) {
+    fail(dataErr(e) && e.code !== 'ETIMEOUT' ? 'pasv' : 'net', e);
+    out.ok = false;
+  } finally { await c.quit(); }
+  out.ms = Date.now() - t0;
+  return out;
+}
+
 module.exports = { connect, parseList, parseNsml, pollOnce, camel, unesc, stripTags, parseHost, LIMITS: { CONNECT_MS, CMD_MS, MAX_STORIES, MAX_BYTES } };
+Object.assign(module.exports, { discover, parseShowTime, parseClock, pickRundown, headerOf });   /* 1.9.23 (v1793) */
