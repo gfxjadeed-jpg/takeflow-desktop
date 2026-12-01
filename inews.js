@@ -477,4 +477,23 @@ async function discover(opts) {
 }
 
 module.exports = { connect, parseList, parseNsml, pollOnce, camel, unesc, stripTags, parseHost, LIMITS: { CONNECT_MS, CMD_MS, MAX_STORIES, MAX_BYTES } };
+/* 1.9.24 (v1800) — «فحصٌ شامل»: خطوات الاتّصال كلّها (discover: العنوان · الدخول · المجلّد · قناة البيانات) ثمّ قراءة كلّ طابورٍ محفوظ
+   (pollOnce) — لكلّ نشرة: قُرئت أم لا، عدد قصصها، ومن رأسها اسمها ومنتجها وهل فيها قصّة عناوين. قراءةٌ وحدها. */
+async function fullCheck(opts) {
+  const o = opts || {};
+  const d = await discover(o);
+  const out = { at: d.at, ok: false, step: d.step, code: d.code, error: d.error, host: d.host, root: d.root, folders: d.folders, rundowns: (d.shows || []).filter((x) => x.queue).length, queues: [] };
+  if (!d.ok) return out;
+  const qs = Array.isArray(o.queues) ? o.queues : [];
+  if (!qs.length) { out.ok = true; out.noQueues = true; return out; }
+  const snap = await pollOnce(Object.assign({}, o, { queues: qs, withBody: false }));
+  out.queues = (snap.results || []).map((r) => {
+    const h = r.header || {};
+    return { queue: r.queue, bulletin: r.bulletin, ok: !!r.ok, n: r.n || 0, skipped: r.skipped || 0, error: String(r.error || '').slice(0, 160), name: String(h.name || '').slice(0, 80), producer: String(h.producer || '').slice(0, 80), headlines: !!h.headlines };
+  });
+  if (!snap.ok && !out.queues.length) { out.step = 'net'; out.error = String(snap.error || '').slice(0, 200); return out; }
+  out.ok = out.queues.every((q) => q.ok);
+  return out;
+}
 Object.assign(module.exports, { discover, parseShowTime, parseClock, pickRundown, headerOf });   /* 1.9.23 (v1793) */
+Object.assign(module.exports, { fullCheck });   /* 1.9.24 (v1800) */

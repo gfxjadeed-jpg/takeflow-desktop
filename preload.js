@@ -110,6 +110,8 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   inewsTest: (o) => ipcRenderer.invoke('tf-inews-test', inewsArg(o)),
   inewsStop: () => ipcRenderer.invoke('tf-inews-stop'),
   inewsDiscover: (o) => ipcRenderer.invoke('tf-inews-discover', inewsArg(o)),   /* 1.9.23 (v1793) — اكتشف النشرات */
+  inewsDemo: (o) => ipcRenderer.invoke('tf-inews-demo', { on: !!(o && o.on === true) }),   /* 1.9.24 (v1800) — جرّب بلا iNews */
+  inewsCheck: (o) => ipcRenderer.invoke('tf-inews-check', inewsArg(o)),   /* 1.9.24 (v1800) — فحصٌ شامل */
   /* 1.9.14 (v1018) — النسخ الاحتياطيّ اليوميّ إلى مجلّد الأدمن */
   backup: {
     pick: () => ipcRenderer.invoke('tf-backup-pick'),

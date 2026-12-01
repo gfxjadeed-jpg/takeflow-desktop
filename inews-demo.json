@@ -1,0 +1,348 @@
+{
+ "_": "«جرّب بلا iNews» (الغلاف 1.9.24 · v1800): شجرة SHOW وهميّة كما في iNews المحطّة — الأسماء كلّها وهميّة. TakeFlow Tv - تصميم وتطوير محمد قندقلي",
+ "user": "inews",
+ "password": "inews",
+ "queues": {
+  "SHOW": {
+   "subQueues": [
+    "07H30",
+    "14H30",
+    "20H00",
+    "23H30",
+    "530PM",
+    "SPORT",
+    "ELECTIONS-2018"
+   ]
+  },
+  "SHOW.07H30": {
+   "subQueues": [
+    "RUNDOWN",
+    "MASTER"
+   ]
+  },
+  "SHOW.07H30.RUNDOWN": {
+   "stories": []
+  },
+  "SHOW.07H30.MASTER": {
+   "stories": []
+  },
+  "SHOW.14H30": {
+   "subQueues": [
+    "MASTER",
+    "RUNDOWN-ALL",
+    "HOLD",
+    "RUNDOWN-SAVE",
+    "CG"
+   ]
+  },
+  "SHOW.14H30.MASTER": {
+   "stories": [
+    {
+     "id": "0002B001",
+     "locator": "00000001:6A000001",
+     "slug": "master-never-read",
+     "fields": {
+      "title": "MASTER"
+     }
+    }
+   ]
+  },
+  "SHOW.14H30.HOLD": {
+   "stories": [
+    {
+     "id": "0002B002",
+     "locator": "00000001:6A000002",
+     "slug": "hold-never-read",
+     "fields": {
+      "title": "HOLD"
+     }
+    }
+   ]
+  },
+  "SHOW.14H30.RUNDOWN-SAVE": {
+   "stories": []
+  },
+  "SHOW.14H30.CG": {
+   "stories": []
+  },
+  "SHOW.14H30.RUNDOWN-ALL": {
+   "stories": [
+    {
+     "id": "0002A001",
+     "locator": "00000001:6A100001",
+     "slug": "نشرة الظهيرة",
+     "fields": {
+      "title": "نشرة الظهيرة",
+      "page-number": "",
+      "format": "",
+      "back-time": "2:30:00",
+      "mod-by": "pa"
+     }
+    },
+    {
+     "id": "0002A002",
+     "locator": "00000002:6A100002",
+     "slug": "Date***",
+     "fields": {
+      "title": "Date:",
+      "page-number": "",
+      "format": "28-11-2026",
+      "back-time": "2:30:00",
+      "mod-by": "pa"
+     }
+    },
+    {
+     "id": "0002A003",
+     "locator": "00000003:6A100003",
+     "slug": "Producer",
+     "fields": {
+      "title": "Producer:",
+      "page-number": "",
+      "format": "producer-a",
+      "back-time": "2:30:00",
+      "mod-by": "pa"
+     }
+    },
+    {
+     "id": "0002A004",
+     "locator": "00000004:6A100004",
+     "slug": "PA",
+     "fields": {
+      "title": "P.A:",
+      "page-number": "",
+      "format": "assistant-a",
+      "back-time": "2:30:00",
+      "mod-by": "pa"
+     }
+    },
+    {
+     "id": "0002A005",
+     "locator": "00000005:6A100005",
+     "slug": "Director",
+     "fields": {
+      "title": "Director:",
+      "page-number": "",
+      "format": "director-a",
+      "back-time": "2:30:00",
+      "mod-by": "pa"
+     }
+    },
+    {
+     "id": "0002A006",
+     "locator": "00000006:6A100006",
+     "slug": "Headlines",
+     "words": 40,
+     "fields": {
+      "title": "العناوين",
+      "page-number": "01",
+      "back-time": "2:30:00",
+      "video-id": "n2811hl",
+      "mod-by": "pa"
+     },
+     "body": "في عناوين النشرة\n1- عنوانٌ أوّل وهميّ\n2- عنوانٌ ثانٍ وهميّ"
+    },
+    {
+     "id": "0002A007",
+     "locator": "00000007:6A100007",
+     "slug": "story one VT",
+     "words": 90,
+     "fields": {
+      "title": "تقريرٌ وهميّ أوّل",
+      "page-number": "02",
+      "format": "vt",
+      "video-id": "2811ah01",
+      "mod-by": "pa"
+     },
+     "body": "نصٌّ وهميّ للتقرير الأوّل."
+    },
+    {
+     "id": "0002A008",
+     "locator": "00000008:6A100008",
+     "slug": "story two SON",
+     "words": 60,
+     "fields": {
+      "title": "سونور وهميّ",
+      "page-number": "03",
+      "format": "sonore",
+      "video-id": "2811ah02",
+      "mod-by": "pa"
+     },
+     "body": "نصٌّ وهميّ للسونور."
+    }
+   ]
+  },
+  "SHOW.20H00": {
+   "subQueues": [
+    "RUNDOWN-ALL",
+    "RUNDOWN",
+    "MASTERBUMPERS"
+   ]
+  },
+  "SHOW.20H00.RUNDOWN-ALL": {
+   "stories": []
+  },
+  "SHOW.20H00.MASTERBUMPERS": {
+   "stories": []
+  },
+  "SHOW.20H00.RUNDOWN": {
+   "stories": [
+    {
+     "id": "0002C001",
+     "locator": "00000001:6A200001",
+     "slug": "نشرة الثامنة",
+     "fields": {
+      "title": "نشرة الثامنة",
+      "page-number": "",
+      "back-time": "8:00:00",
+      "mod-by": "pa"
+     }
+    },
+    {
+     "id": "0002C002",
+     "locator": "00000002:6A200002",
+     "slug": "Producer",
+     "fields": {
+      "title": "Producer:",
+      "page-number": "",
+      "format": "producer-b",
+      "back-time": "8:00:00",
+      "mod-by": "pa"
+     }
+    },
+    {
+     "id": "0002C003",
+     "locator": "00000003:6A200003",
+     "slug": "story VT",
+     "words": 80,
+     "fields": {
+      "title": "تقرير الثامنة الوهميّ",
+      "page-number": "02",
+      "format": "vt",
+      "video-id": "2811b01",
+      "mod-by": "pa"
+     },
+     "body": "نصٌّ وهميّ."
+    }
+   ]
+  },
+  "SHOW.23H30": {
+   "subQueues": [
+    "RUNDOWN-ALL-MEW",
+    "MASTER++"
+   ]
+  },
+  "SHOW.23H30.MASTER++": {
+   "stories": []
+  },
+  "SHOW.23H30.RUNDOWN-ALL-MEW": {
+   "stories": [
+    {
+     "id": "0002D001",
+     "locator": "00000001:6A300001",
+     "slug": "نشرة الليل",
+     "fields": {
+      "title": "نشرة الليل",
+      "page-number": "",
+      "back-time": "7:42:20",
+      "mod-by": "pa"
+     }
+    },
+    {
+     "id": "0002D002",
+     "locator": "00000002:6A300002",
+     "slug": "Producer",
+     "fields": {
+      "title": "Producer:",
+      "page-number": "",
+      "format": "producer-c",
+      "back-time": "7:42:20",
+      "mod-by": "pa"
+     }
+    },
+    {
+     "id": "0002D003",
+     "locator": "00000003:6A300003",
+     "slug": "Director",
+     "fields": {
+      "title": "Director:",
+      "page-number": "",
+      "format": "director-c",
+      "back-time": "7:42:20",
+      "mod-by": "pa"
+     }
+    },
+    {
+     "id": "0002D004",
+     "locator": "00000004:6A300004",
+     "slug": "night VT",
+     "words": 70,
+     "fields": {
+      "title": "تقرير الليل الوهميّ",
+      "page-number": "02",
+      "format": "vt",
+      "video-id": "2811c01",
+      "mod-by": "pa"
+     },
+     "body": "نصٌّ وهميّ."
+    }
+   ]
+  },
+  "SHOW.530PM": {
+   "subQueues": [
+    "RUNDOWN",
+    "PILOTMASSA",
+    "VIDEO",
+    "SS"
+   ]
+  },
+  "SHOW.530PM.PILOTMASSA": {
+   "stories": []
+  },
+  "SHOW.530PM.VIDEO": {
+   "stories": []
+  },
+  "SHOW.530PM.SS": {
+   "stories": []
+  },
+  "SHOW.530PM.RUNDOWN": {
+   "stories": [
+    {
+     "id": "0002E001",
+     "locator": "00000001:6A400001",
+     "slug": "نشرة المساء",
+     "fields": {
+      "title": "نشرة المساء",
+      "page-number": "",
+      "back-time": "5:30:00",
+      "mod-by": "pa"
+     }
+    },
+    {
+     "id": "0002E002",
+     "locator": "00000002:6A400002",
+     "slug": "evening VT",
+     "words": 50,
+     "fields": {
+      "title": "تقرير المساء الوهميّ",
+      "page-number": "02",
+      "format": "vt",
+      "video-id": "2811d01",
+      "mod-by": "pa"
+     },
+     "body": "نصٌّ وهميّ."
+    }
+   ]
+  },
+  "SHOW.SPORT": {
+   "subQueues": [
+    "ARCHIVE"
+   ]
+  },
+  "SHOW.SPORT.ARCHIVE": {
+   "stories": []
+  },
+  "SHOW.ELECTIONS-2018": {
+   "subQueues": []
+  }
+ }
+}

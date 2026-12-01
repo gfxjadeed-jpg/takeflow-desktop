@@ -1466,7 +1466,7 @@ ipcMain.handle('tf-agent-scan', async (ev) => {
   return { ok: true, day, on: AGENT.on, files };
 });
 ipcMain.handle('tf-desk-caps', (ev) => fromApp(ev)
-  ? { v: '1.9.23', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
+  ? { v: '1.9.24', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
   : {});
 /* 1.9.1 (v715) — «أعد التسمية» من تقرير الاستلام: في المجلّد نفسه وحده داخل جذر المصدر · اسمٌ آمن بلا مسار ولا امتدادٍ آخر ·
    لا يكتب فوق ملفٍّ موجود. الوكيل يرى الاسم الجديد في دورته التالية فيستلمه بقاعدته. */
@@ -2235,6 +2235,7 @@ ipcMain.handle('tf-sys', async (ev) => {
 const inews = require('./inews.js');
 const INEWS = { cfg: null, pw: '', timer: null, running: false, polls: 0, lastAt: 0, lastOk: null, lastError: '', host: '', counts: [] };
 INEWS.cache = new Map(); INEWS.finding = false;   /* 1.9.23 (v1793) — cache: قصصٌ لم يتغيّر ملفّها · finding: اكتشافٌ يعمل */
+INEWS.demo = null;   /* 1.9.24 (v1800) — «جرّب بلا iNews»: { srv, host, real, realPw, wasOn } ما دامت التجربة تعمل */
 const IN_HOST = /^[A-Za-z0-9.-]{1,120}(?::\d{1,5})?$/;
 const IN_Q = /^[A-Za-z0-9._-]{1,64}$/;
 const IN_MAT = /^[a-z0-9-]{1,40}$/;
@@ -2268,10 +2269,11 @@ function inValid(o, base) {
 function inState() {
   const c = INEWS.cfg || { hosts: [], user: '', queues: [], everyMs: 10000, matField: 'video-id', on: false };
   return { on: !!(INEWS.timer), hosts: c.hosts.slice(), user: c.user, queues: c.queues.map((q) => ({ q: q.q, bulletin: q.bulletin })), everyMs: c.everyMs, matField: c.matField,
-    hasPassword: !!INEWS.pw, body: !!c.body, canStore: credCan(), lastAt: INEWS.lastAt, lastOk: INEWS.lastOk, lastError: INEWS.lastError, host: INEWS.host, polls: INEWS.polls, running: INEWS.running, counts: INEWS.counts };
+    hasPassword: !!INEWS.pw, body: !!c.body, demo: !!INEWS.demo, canStore: credCan(), lastAt: INEWS.lastAt, lastOk: INEWS.lastOk, lastError: INEWS.lastError, host: INEWS.host, polls: INEWS.polls, running: INEWS.running, counts: INEWS.counts };
 }
 function inSave() {
   const c = INEWS.cfg; if (!c) return;
+  if (INEWS.demo) return;   /* 1.9.24 — إعداد التجربة لا يُحفظ على القرص: الإعداد الحقيقيّ يعود حين تتوقّف */
   agSaveCfg({ inews: { hosts: c.hosts, user: c.user, password: inEnc(INEWS.pw), queues: c.queues, everyMs: c.everyMs, matField: c.matField, on: !!c.on, body: !!c.body } });
 }
 function inSend(snap) { try { if (win && !win.isDestroyed()) win.webContents.send('tf-inews-rundown', snap); } catch (e) {} }
@@ -2284,6 +2286,7 @@ async function inTick() {
   try {
     const snap = await inews.pollOnce({ hosts: c.hosts, user: c.user, password: INEWS.pw, queues: c.queues, matField: c.matField, cache: INEWS.cache, withBody: !!c.body });
     out = Object.assign({ bridge, everyMs: c.everyMs }, snap);
+    if (INEWS.demo) out.demo = true;   /* 1.9.24 — الصفحة لا تكتب لقطة التجربة في قاعدة المحطّة */
   } catch (e) {
     out = { at: Date.now(), ok: false, error: String((e && e.message) || e), bridge, everyMs: c.everyMs, host: '', results: [] };
   } finally {
@@ -2345,6 +2348,46 @@ ipcMain.handle('tf-inews-test', async (ev, o) => {
     return { ok: !!snap.ok, error: snap.ok ? '' : (snap.error || 'failed'), host: snap.host || '', at: snap.at, bytes: snap.bytes,
       results: (snap.results || []).map((r) => ({ queue: r.queue, bulletin: r.bulletin, ok: r.ok, n: r.n, skipped: r.skipped, error: r.error, subQueues: r.subQueues })) };
   } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+});
+/* 1.9.24 (v1800) — «جرّب بلا iNews»: خادم iNews تجريبيّ داخل التطبيق (inews-demo.cjs) على 127.0.0.1 بمنفذٍ عشوائيّ وأسماءٍ وهميّة.
+   تشغيله يحفظ الإعداد الحقيقيّ وكلمة سرّه في الذاكرة ويضع إعداد التجربة (لا يُكتب على القرص)، وإيقافه يعيدهما ويعيد التشغيل إن كان يعمل.
+   لقطات التجربة تحمل demo:true فلا تكتبها الصفحة في قاعدة المحطّة. */
+const inewsDemo = require('./inews-demo.cjs');
+ipcMain.handle('tf-inews-demo', async (ev, o) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  const on = !!(o && typeof o === 'object' && o.on === true);
+  if (on) {
+    if (INEWS.demo) return Object.assign({ ok: true }, inState());
+    let srv;
+    try { srv = await inewsDemo.start(0); } catch (e) { return { ok: false, error: 'demo_failed' }; }
+    INEWS.demo = { srv, host: '127.0.0.1:' + srv.port, real: INEWS.cfg ? JSON.parse(JSON.stringify(INEWS.cfg)) : null, realPw: INEWS.pw, wasOn: !!INEWS.timer };
+    inStop(); INEWS.cache.clear();
+    INEWS.cfg = { hosts: [INEWS.demo.host], user: 'inews', queues: [], everyMs: 10000, matField: 'video-id', on: false, body: !!(INEWS.demo.real && INEWS.demo.real.body) };
+    INEWS.pw = 'inews';
+    return Object.assign({ ok: true }, inState());
+  }
+  if (!INEWS.demo) return Object.assign({ ok: true }, inState());
+  const D = INEWS.demo; INEWS.demo = null; inStop(); INEWS.cache.clear();
+  try { await D.srv.close(); } catch (e) {}
+  INEWS.cfg = D.real; INEWS.pw = D.realPw;
+  if (D.wasOn && INEWS.cfg && INEWS.cfg.on) inStart();
+  return Object.assign({ ok: true }, inState());
+});
+/* 1.9.24 (v1800) — «فحصٌ شامل»: الاتّصال بخطواته ثمّ قراءة كلّ طابورٍ محفوظ — بالإعداد المرسَل فوق المحفوظ، بلا مؤقّت */
+ipcMain.handle('tf-inews-check', async (ev, o) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  o = (o && typeof o === 'object') ? o : {};
+  const v = inValid(o, INEWS.cfg || {});
+  if (v.error) return { ok: false, error: v.error };
+  const root = String(o.root == null || o.root === '' ? 'SHOW' : o.root).trim().toUpperCase();
+  if (!IN_ROOT.test(root)) return { ok: false, error: 'bad_root' };
+  const pw = (o.password !== undefined && o.password !== '') ? String(o.password).slice(0, IN_LIMITS.password) : INEWS.pw;
+  if (!(v.cfg.hosts.length && v.cfg.user && pw)) return { ok: false, error: 'incomplete' };
+  if (INEWS.finding) return { ok: false, error: 'busy' };
+  INEWS.finding = true;
+  try { return await inews.fullCheck({ hosts: v.cfg.hosts, user: v.cfg.user, password: pw, root, queues: v.cfg.queues, matField: v.cfg.matField }); }
+  catch (e) { return { ok: false, step: 'net', error: String((e && e.message) || e).slice(0, 200) }; }
+  finally { INEWS.finding = false; }
 });
 /* 1.9.23 (v1793) — «اكتشف النشرات»: المجلّدات تحت SHOW ورن داون كلّ نشرة ورأسه، بالمضيفين والحساب المرسَلين فوق المحفوظ.
    قراءةٌ وحدها بلا مؤقّت، واكتشافٌ واحد في المرّة. الخطأ بخطوته (login · net · root · pasv) لتقول الصفحة أين المشكلة وكيف تُصلح. */
