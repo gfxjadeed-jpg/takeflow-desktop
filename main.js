@@ -727,13 +727,19 @@ const PATH_OK = /^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+\\|\/)[^\r\n"<>|*?]{1,600}$/;
 const OPEN_EXT = new Set(['mp4', 'm4v', 'mov', 'mxf', 'mpg', 'mpeg', 'mts', 'm2ts', 'ts', 'avi', 'mkv', 'wmv', 'webm', 'dv', 'vob', 'flv',
   'mp3', 'm4a', 'aac', 'wav', 'ogg', 'flac', 'aif', 'aiff', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'psd', 'ai', 'eps', 'svg',
   'pdf', 'txt', 'srt', 'vtt', 'xml', 'csv', 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'rtf', 'aep', 'prproj', 'avp', 'avb', 'zip']);
-ipcMain.handle('tf-open-path', async (ev, p) => {
+/* 1.9.25 (v1853) — محمد: «يضغط من خلال برنامج الكمبيوتر ياخدو على الفولدر، ما يفتح الملفّ الفيديو حتى يقدر ينزّلو داخل الأفيد»:
+   mode = 'reveal' ← الملفّ يُعرض في مجلّده محدَّداً (showItemInFolder) ولا يُشغَّل أبداً، والمجلّد يُفتح · بلا mode كما كان */
+ipcMain.handle('tf-open-path', async (ev, p, mode) => {   /* v1853 — mode الثالث: 'reveal' */
   if (!CFG.openPaths) return { ok: false, error: 'disabled' };
   if (!ev.senderFrame || !isAppUrl(ev.senderFrame.url)) return { ok: false, error: 'origin' };
   const v = String(p || '').trim();
   if (!PATH_OK.test(v)) return { ok: false, error: 'bad_path' };
   let st = null;
   try { st = await within(fs.promises.stat(v), 6000); } catch (e) { return { ok: false, error: errOf(e) }; }
+  if (mode === 'reveal' && !st.isDirectory()) {
+    try { shell.showItemInFolder(v); } catch (e) { return { ok: false, error: 'unreachable' }; }
+    return { ok: true, revealed: true };
+  }
   if (!st.isDirectory() && !(st.isFile() && OPEN_EXT.has(extOf(v)))) {
     try { shell.showItemInFolder(v); } catch (e) { return { ok: false, error: 'unreachable' }; }
     return { ok: true, revealed: true };
@@ -1466,7 +1472,7 @@ ipcMain.handle('tf-agent-scan', async (ev) => {
   return { ok: true, day, on: AGENT.on, files };
 });
 ipcMain.handle('tf-desk-caps', (ev) => fromApp(ev)
-  ? { v: '1.9.24', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
+  ? { v: '1.9.25', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
   : {});
 /* 1.9.1 (v715) — «أعد التسمية» من تقرير الاستلام: في المجلّد نفسه وحده داخل جذر المصدر · اسمٌ آمن بلا مسار ولا امتدادٍ آخر ·
    لا يكتب فوق ملفٍّ موجود. الوكيل يرى الاسم الجديد في دورته التالية فيستلمه بقاعدته. */
@@ -2345,7 +2351,7 @@ ipcMain.handle('tf-inews-test', async (ev, o) => {
   if (!(v.cfg.hosts.length && v.cfg.user && pw && v.cfg.queues.length)) return { ok: false, error: 'incomplete' };
   try {
     const snap = await inews.pollOnce({ hosts: v.cfg.hosts, user: v.cfg.user, password: pw, queues: v.cfg.queues, matField: v.cfg.matField });
-    return { ok: !!snap.ok, error: snap.ok ? '' : (snap.error || 'failed'), host: snap.host || '', at: snap.at, bytes: snap.bytes,
+    return { ok: !!snap.ok, error: snap.ok ? '' : (snap.error || 'failed'), host: snap.host || '', at: snap.at, bytes: snap.bytes, enc: snap.enc || 'utf8',   /* 1.9.25 (v1878) */
       results: (snap.results || []).map((r) => ({ queue: r.queue, bulletin: r.bulletin, ok: r.ok, n: r.n, skipped: r.skipped, error: r.error, subQueues: r.subQueues })) };
   } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
 });

@@ -25,6 +25,41 @@ const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7,
 
 function err(code, msg) { const e = new Error(msg || code); e.code = code; return e; }
 
+/* ── 1.9.25 (v1878) — ترميز النصّ: خوادم iNews القديمة ترسل العربيّة بـWindows-1256 لا بـUTF-8، فتصل حروفاً مكسورة.
+   decodeText: ما كان UTF-8 صحيحاً يُقرأ كما هو، وما لم يكن يُقرأ بـWindows-1256 (الجدول هنا — بلا تبعيّة ولا ICU).
+   enc: 'auto' (الافتراض) · 'utf8' · 'cp1256' — ويُعاد معه الترميز الذي استُعمل فيقوله الفحص. */
+const CP1256 = [0x20AC, 0x067E, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0679, 0x2039, 0x0152, 0x0686, 0x0698, 0x0688,
+  0x06AF, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x06A9, 0x2122, 0x0691, 0x203A, 0x0153, 0x200C, 0x200D, 0x06BA,
+  0x00A0, 0x060C, 0x00A2, 0x00A3, 0x00A4, 0x00A5, 0x00A6, 0x00A7, 0x00A8, 0x00A9, 0x06BE, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x00AF,
+  0x00B0, 0x00B1, 0x00B2, 0x00B3, 0x00B4, 0x00B5, 0x00B6, 0x00B7, 0x00B8, 0x00B9, 0x061B, 0x00BB, 0x00BC, 0x00BD, 0x00BE, 0x061F,
+  0x06C1, 0x0621, 0x0622, 0x0623, 0x0624, 0x0625, 0x0626, 0x0627, 0x0628, 0x0629, 0x062A, 0x062B, 0x062C, 0x062D, 0x062E, 0x062F,
+  0x0630, 0x0631, 0x0632, 0x0633, 0x0634, 0x0635, 0x0636, 0x00D7, 0x0637, 0x0638, 0x0639, 0x063A, 0x0640, 0x0641, 0x0642, 0x0643,
+  0x00E0, 0x0644, 0x00E2, 0x0645, 0x0646, 0x0647, 0x0648, 0x00E7, 0x00E8, 0x00E9, 0x00EA, 0x00EB, 0x0649, 0x064A, 0x00EE, 0x00EF,
+  0x064B, 0x064C, 0x064D, 0x064E, 0x00F4, 0x064F, 0x0650, 0x00F7, 0x0651, 0x00F9, 0x0652, 0x00FB, 0x00FC, 0x200E, 0x200F, 0x06D2];
+function isUtf8(buf) {
+  const b = buf; let i = 0; const n = b.length;
+  while (i < n) {
+    const c = b[i];
+    if (c < 0x80) { i++; continue; }
+    let k = 0, min = 0;
+    if (c >= 0xC2 && c <= 0xDF) { k = 1; min = 0x80; } else if (c >= 0xE0 && c <= 0xEF) { k = 2; min = 0x800; } else if (c >= 0xF0 && c <= 0xF4) { k = 3; min = 0x10000; } else return false;
+    if (i + k >= n) return false;   /* الحرف مقطوعٌ في آخر الملفّ */
+    let cp = c & (0x3F >> k);
+    for (let j = 1; j <= k; j++) { const d = b[i + j]; if (d === undefined || (d & 0xC0) !== 0x80) return false; cp = (cp << 6) | (d & 0x3F); }
+    if (cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
+    i += k + 1;
+  }
+  return true;
+}
+function cp1256(buf) { let s = ''; for (let i = 0; i < buf.length; i++) { const c = buf[i]; s += c < 0x80 ? String.fromCharCode(c) : String.fromCharCode(CP1256[c - 0x80]); } return s; }
+function decodeText(buf, enc) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || '');
+  const e = enc === 'utf8' || enc === 'cp1256' ? enc : 'auto';
+  if (e === 'utf8') return { text: b.toString('utf8'), enc: 'utf8' };
+  if (e === 'cp1256') return { text: cp1256(b), enc: 'cp1256' };
+  return isUtf8(b) ? { text: b.toString('utf8'), enc: 'utf8' } : { text: cp1256(b), enc: 'cp1256' };
+}
+
 /* ── النصّ ── */
 /* page-number ← pageNumber · modify-date ← modifyDate · video-id ← videoId */
 function camel(k) {
@@ -226,10 +261,11 @@ async function connectOne(o) {
       if (![226, 250].includes(done.code)) throw err('E' + done.code, cmd.split(' ')[0] + ': ' + done.code + ' ' + String(done.text || '').slice(0, 160));
       return buf;
     },
-    async list(cap) { return (await client.transfer('LIST', cap)).toString('utf8'); },
+    enc: 'utf8',   /* 1.9.25 — آخر ترميزٍ قُرئ به (utf8 · cp1256) */
+    async list(cap) { const d = decodeText(await client.transfer('LIST', cap), o.encoding); client.enc = d.enc; return d.text; },
     async retr(file, cap) {
       if (!FILE_RE.test(String(file)) || /[\r\n\s]/.test(String(file))) throw err('EFILE', 'RETR: bad file name');
-      return (await client.transfer('RETR ' + file, cap)).toString('utf8');
+      const d = decodeText(await client.transfer('RETR ' + file, cap), o.encoding); client.enc = d.enc; return d.text;
     },
     async quit() { try { await send('QUIT', 3000); } catch (e) {} client.destroy(); },
   };
@@ -319,7 +355,7 @@ async function pollOnce(opts) {
   } catch (e) {
     snap.error = String((e && e.message) || e); snap.code = e && e.code;
     snap.ok = snap.results.some((r) => r.ok);
-  } finally { await c.quit(); }
+  } finally { snap.enc = c.enc || 'utf8'; await c.quit(); }   /* 1.9.25 (v1878) — الترميز الذي قُرئ به: utf8 · cp1256 */
   if (cache && snap.ok) for (const k of Array.from(cache.keys())) if (!seen.has(k)) cache.delete(k);
   return snap;
 }
@@ -492,8 +528,10 @@ async function fullCheck(opts) {
     return { queue: r.queue, bulletin: r.bulletin, ok: !!r.ok, n: r.n || 0, skipped: r.skipped || 0, error: String(r.error || '').slice(0, 160), name: String(h.name || '').slice(0, 80), producer: String(h.producer || '').slice(0, 80), headlines: !!h.headlines };
   });
   if (!snap.ok && !out.queues.length) { out.step = 'net'; out.error = String(snap.error || '').slice(0, 200); return out; }
+  out.enc = snap.enc || 'utf8';   /* 1.9.25 (v1878) */
   out.ok = out.queues.every((q) => q.ok);
   return out;
 }
 Object.assign(module.exports, { discover, parseShowTime, parseClock, pickRundown, headerOf });   /* 1.9.23 (v1793) */
 Object.assign(module.exports, { fullCheck });   /* 1.9.24 (v1800) */
+Object.assign(module.exports, { decodeText, isUtf8, CP1256 });   /* 1.9.25 (v1878) — Windows-1256 */

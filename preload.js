@@ -131,5 +131,6 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   },
 });
 /* تعيد { ok } أو { ok:false, error } — والبرنامج (requests.js) يقول النتيجة للمستخدم بلغته */
+contextBridge.exposeInMainWorld('tfRevealPath', (p) => ipcRenderer.invoke('tf-open-path', String(p || ''), 'reveal'));   /* 1.9.25 (v1853) — الملفّ في مجلّده محدَّداً لا يُشغَّل */
 contextBridge.exposeInMainWorld('tfOpenPath', (p) => ipcRenderer.invoke('tf-open-path', String(p || '')));
 }
