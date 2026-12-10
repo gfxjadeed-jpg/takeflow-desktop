@@ -1297,8 +1297,10 @@ ipcMain.handle('tf-backup-pick', async (ev) => {
 ipcMain.handle('tf-backup-state', async (ev) => {
   if (!fromApp(ev)) return { ok: false, error: 'origin' };
   const mir = bkMirror(), B = CFG.backup || {};
+  const FM = bkDir() ? await bkfLoad() : null;   /* 1.9.26 (v1951) — ونسخ الملفّات: العدد ووقت آخر جولة أو سبب توقّفها */
   return { ok: true, dir: bkDir(), auto: !(B.auto === false), files: await bkList(),
-    mirror: mir, mirrorFiles: mir ? (await bkList(mir)).length : 0, mirrorLast: mir ? (B.mirrorLast || 0) : 0, mirrorErr: mir ? String(B.mirrorErr || '') : '' };
+    mirror: mir, mirrorFiles: mir ? (await bkList(mir)).length : 0, mirrorLast: mir ? (B.mirrorLast || 0) : 0, mirrorErr: mir ? String(B.mirrorErr || '') : '',
+    fileCopy: FM ? { count: Object.keys(FM.files).length, last: FM.last, err: FM.err } : null };
 });
 /* 1.9.17 — اختيار المجلّد الثاني أو إلغاؤه: يُختبر بملفٍّ يُكتب ويُحذف، ولا يكون المجلّد الأوّل نفسه */
 ipcMain.handle('tf-backup-mirror', async (ev, op) => {
@@ -1384,6 +1386,102 @@ async function bkPrune(dir) {
   for (const f of files) if (!keep.has(f.name)) { try { await within(fs.promises.unlink(PX(dir).join(dir, f.name)), 8000); n++; } catch (e) {} }
   return { removed: n, kept: keep.size };
 }
+/* ═══ 1.9.26 (v1951) — نسخ الملفّات: ما في مخازن المحطّة الأربعة (مرفقات الطلبات والرسائل وصور المحرّر والهويّة) يُنزَّل
+   إلى <مجلّد النسخ>/files/<المخزن>/<المسار> — الجديد وحده كلّ يوم. لكلّ ملفٍّ سطرٌ في files/manifest.json بمساره في التخزين
+   وحجمه وبصمته ووقته، فلا يُعاد تنزيل ما نُزّل ويُعرف فوراً إن نقص ملفّ. الكتابة كالنسخة: مؤقّتاً ثمّ قراءةٌ ومطابقة البصمة
+   ثمّ الاسم، وفي المجلّد الثاني أيضاً إن اختير. المخزن والمسار يُفحصان هنا (لا «..» ولا مسارٌ مطلق) — لا يُكتب خارج files. ═══ */
+const BKF_BUCKETS = ['request-files', 'chat-files', 'online-images', 'station-assets', 'station-door'];   /* v1953 — station-door: صور صفحة الدخول */
+const BKF = { man: null, dirty: 0 };
+function bkfPathOk(p) { return typeof p === 'string' && p.length > 0 && p.length <= 400 && !/[\\\u0000-\u001f]/.test(p) && !p.startsWith('/') && !p.split('/').some((x) => x === '' || x === '.' || x === '..'); }
+/* اسم الملفّ على القرص: كلّ جزءٍ بلا محارف ممنوعة في Windows — وإن تغيّر الاسم أُضيفت بصمةٌ قصيرة كي لا يلتقي اسمان */
+function bkfLocal(bucket, p) {
+  const parts = p.split('/').map((x) => { const v = seg(x, 120) || '_'; if (v === x) return v; const t = '~' + crypto.createHash('sha1').update(x).digest('hex').slice(0, 6), m = /^(.+)(\.[A-Za-z0-9]{1,8})$/.exec(v); return m ? m[1] + t + m[2] : v + t; });
+  return [bucket].concat(parts);
+}
+function bkfRoot(d) { return PX(d).join(d, 'files'); }
+async function bkfLoad() {
+  if (BKF.man && BKF.man.dir === bkDir()) return BKF.man;
+  const dir = bkDir(); BKF.man = { dir, files: {}, last: 0, err: '' }; BKF.dirty = 0;
+  if (!dir) return BKF.man;
+  try { const j = JSON.parse(await within(fs.promises.readFile(PX(dir).join(bkfRoot(dir), 'manifest.json'), 'utf8'), 20000)); if (j && j.files && typeof j.files === 'object') Object.assign(BKF.man, { files: j.files, last: Number(j.last) || 0, err: String(j.err || '') }); } catch (e) {}
+  return BKF.man;
+}
+async function bkfFlush(dirs) {
+  const M = BKF.man; if (!M || !M.dir) return { ok: false, error: 'no_dir' };
+  const body = JSON.stringify({ app: 'TakeFlow TV', kind: 'files', last: M.last, err: M.err, count: Object.keys(M.files).length, files: M.files }, null, 1);
+  let res = { ok: true };
+  for (const d of dirs || [M.dir]) {
+    const f = PX(d).join(bkfRoot(d), 'manifest.json'), tmp = f + '.tfpart';
+    try { await within(fs.promises.mkdir(bkfRoot(d), { recursive: true }), 8000); await within(fs.promises.writeFile(tmp, body), 30000); await within(fs.promises.rename(tmp, f), 8000); }
+    catch (e) { try { await fs.promises.unlink(tmp); } catch (x) {} if (d === M.dir) res = { ok: false, error: errOf(e) }; }
+  }
+  BKF.dirty = 0; return res;
+}
+/* الحال: ما نُزّل من قبل (المسار ← الحجم والوقت) — وما ضاع من القرص يسقط من القائمة فيُنزَّل من جديد */
+ipcMain.handle('tf-backup-files-state', async (ev) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  const dir = bkDir(); if (!dir) return { ok: false, error: 'no_dir' };
+  const M = await bkfLoad(), have = {};
+  let gone = 0, bytes = 0;
+  for (const k of Object.keys(M.files)) {
+    const e = M.files[k], i = k.indexOf('/'), b = k.slice(0, i), p = k.slice(i + 1);
+    if (!BKF_BUCKETS.includes(b) || !bkfPathOk(p)) continue;
+    try { const st = await within(fs.promises.stat(PX(dir).join(bkfRoot(dir), ...bkfLocal(b, p))), 6000); if (st.size !== Number(e.size)) throw new Error('size'); have[k] = { size: e.size, at: e.at }; bytes += st.size; }
+    catch (x) { gone++; delete M.files[k]; BKF.dirty++; }
+  }
+  return { ok: true, have, count: Object.keys(have).length, bytes, gone, last: M.last, err: M.err };
+});
+ipcMain.handle('tf-backup-file-put', async (ev, o) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  o = o || {};
+  const dir = bkDir(), b = String(o.bucket || ''), p = String(o.path || ''), sha = String(o.sha || '');
+  if (!dir) return { ok: false, error: 'no_dir' };
+  if (!BKF_BUCKETS.includes(b) || !bkfPathOk(p) || !/^[0-9a-f]{64}$/.test(sha)) return { ok: false, error: 'bad_name' };
+  const bytes = o.bytes;
+  if (!bytes || typeof bytes.byteLength !== 'number' || bytes.byteLength > BK_MAX) return { ok: false, error: 'bad_data' };
+  const buf = Buffer.from(bytes.buffer ? new Uint8Array(bytes.buffer, bytes.byteOffset || 0, bytes.byteLength) : bytes);
+  const loc = bkfLocal(b, p), sub = loc.slice(0, -1), name = loc[loc.length - 1];
+  const M = await bkfLoad();
+  const put = async (d) => { const fd = PX(d).join(bkfRoot(d), ...sub); try { await within(fs.promises.mkdir(fd, { recursive: true }), 8000); } catch (e) { return { ok: false, error: errOf(e) }; } return bkPut(fd, name, buf, sha); };
+  const w = await put(dir);
+  if (!w.ok) return { ok: false, error: w.error };
+  M.files[b + '/' + p] = { size: w.size, sha, at: String(o.at || '').slice(0, 40), local: loc.join('/') };
+  const mir = bkMirror(); let mirror = null;
+  if (mir) mirror = await put(mir);
+  if (++BKF.dirty >= 25) await bkfFlush(mir ? [dir, mir] : [dir]);
+  return { ok: true, size: w.size, mirror };
+});
+/* v1952 — الاسترجاع: ملفٌّ واحد من النسخة بعد مطابقة بصمته بالفهرس (المجلّد الأوّل ثمّ الثاني) — ما تغيّر على القرص لا يُرفع */
+ipcMain.handle('tf-backup-file-read', async (ev, o) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  o = o || {};
+  const dir = bkDir(), b = String(o.bucket || ''), p = String(o.path || '');
+  if (!dir) return { ok: false, error: 'no_dir' };
+  if (!BKF_BUCKETS.includes(b) || !bkfPathOk(p)) return { ok: false, error: 'bad_name' };
+  const M = await bkfLoad(), e = M.files[b + '/' + p];
+  if (!e || !/^[0-9a-f]{64}$/.test(String(e.sha || ''))) return { ok: false, error: 'not_found' };
+  const loc = bkfLocal(b, p), mir = bkMirror();
+  let why = 'not_found';
+  for (const d of mir ? [dir, mir] : [dir]) {
+    try {
+      const f = PX(d).join(bkfRoot(d), ...loc), st = await within(fs.promises.stat(f), 6000);
+      if (st.size > BK_MAX) { why = 'too_big'; continue; }
+      const buf = await within(fs.promises.readFile(f), 120000);
+      if (crypto.createHash('sha256').update(buf).digest('hex') !== e.sha) { why = 'verify_failed'; continue; }
+      return { ok: true, bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.length), sha: e.sha, size: buf.length, from: d === dir ? 'main' : 'mirror' };
+    } catch (x) { /* غائبٌ هنا: نجرّب المجلّد الثاني */ }
+  }
+  return { ok: false, error: why };
+});
+/* نهاية الجولة: يُكتب الفهرس، ومعه وقت آخر نسخةٍ للملفّات أو سبب توقّفها */
+ipcMain.handle('tf-backup-files-done', async (ev, o) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  if (!bkDir()) return { ok: false, error: 'no_dir' };
+  const M = await bkfLoad(); o = o || {};
+  if (o.ok === true) { M.last = Date.now(); M.err = ''; } else M.err = String(o.err || 'failed').slice(0, 300);
+  const mir = bkMirror();
+  return bkfFlush(mir ? [bkDir(), mir] : [bkDir()]);
+});
 ipcMain.handle('tf-agent-write', async (ev, o) => {
   if (!fromApp(ev)) return { ok: false, error: 'origin' };
   const c = AGENT.cfg; o = o || {};
@@ -1472,7 +1570,7 @@ ipcMain.handle('tf-agent-scan', async (ev) => {
   return { ok: true, day, on: AGENT.on, files };
 });
 ipcMain.handle('tf-desk-caps', (ev) => fromApp(ev)
-  ? { v: '1.9.25', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
+  ? { v: '1.9.27', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
   : {});
 /* 1.9.1 (v715) — «أعد التسمية» من تقرير الاستلام: في المجلّد نفسه وحده داخل جذر المصدر · اسمٌ آمن بلا مسار ولا امتدادٍ آخر ·
    لا يكتب فوق ملفٍّ موجود. الوكيل يرى الاسم الجديد في دورته التالية فيستلمه بقاعدته. */

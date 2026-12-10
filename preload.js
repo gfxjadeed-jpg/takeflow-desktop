@@ -121,6 +121,13 @@ contextBridge.exposeInMainWorld('tfDesktop', {
     read: (n) => ipcRenderer.invoke('tf-backup-read', String(n || '').slice(0, 160)),
     prune: () => ipcRenderer.invoke('tf-backup-prune'),
     mirror: (op) => ipcRenderer.invoke('tf-backup-mirror', op === 'clear' ? 'clear' : 'pick'),   /* 1.9.17 — المجلّد الثاني */
+    /* 1.9.26 (v1951) — نسخ الملفّات: ما نُزّل من قبل · ملفٌّ يُكتب ببصمته · نهاية الجولة */
+    files: {
+      state: () => ipcRenderer.invoke('tf-backup-files-state'),
+      put: (o) => ipcRenderer.invoke('tf-backup-file-put', { bucket: String((o && o.bucket) || '').slice(0, 40), path: String((o && o.path) || '').slice(0, 400), sha: String((o && o.sha) || '').slice(0, 64), at: String((o && o.at) || '').slice(0, 40), bytes: o && o.bytes }),
+      read: (o) => ipcRenderer.invoke('tf-backup-file-read', { bucket: String((o && o.bucket) || '').slice(0, 40), path: String((o && o.path) || '').slice(0, 400) }),   /* v1952 */
+      done: (o) => ipcRenderer.invoke('tf-backup-files-done', { ok: !!(o && o.ok === true), err: String((o && o.err) || '').slice(0, 300) }),
+    },
   },
   on: (ch, cb) => {
     if ((ch === 'tf-splash-login' || ch === 'tf-splash-lang') && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }   /* 1.9.10 — واللغة من شاشة البداية */   /* v936 — الدخول من شاشة البداية */
