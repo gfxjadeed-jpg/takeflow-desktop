@@ -56,7 +56,7 @@ const inewsArg = (o) => {
   return out;
 };
 contextBridge.exposeInMainWorld('tfDesktop', {
-  boot: (o) => ipcRenderer.send('tf-boot', { stage: String((o && o.stage) || '').slice(0, 8), login: !!(o && o.login === true), name: String((o && o.name) || '').slice(0, 40), lang: String((o && o.lang) || '').slice(0, 2), tz: String((o && o.tz) || '').slice(0, 40), show: !!(o && o.show === true), err: String((o && o.err) || '').slice(0, 12) }),   /* 1.9.9 (v935) — شاشة البداية · v936 show · err */
+  boot: (o) => ipcRenderer.send('tf-boot', { stage: String((o && o.stage) || '').slice(0, 8), login: !!(o && o.login === true), name: String((o && o.name) || '').slice(0, 40), lang: String((o && o.lang) || '').slice(0, 2), tz: String((o && o.tz) || '').slice(0, 40), show: !!(o && o.show === true), err: String((o && o.err) || '').slice(0, 12), num: (o && o.num === 'latn') ? 'latn' : (o && o.num === 'arab') ? 'arab' : '' }),   /* 1.9.29 (v2153) — نظام الأرقام */   /* 1.9.9 (v935) — شاشة البداية · v936 show · err */
   splashPhotos: (list) => ipcRenderer.invoke('tf-splash-photos', { photos: (Array.isArray(list) ? list.slice(0, 4) : []).map((p) => ({ s: String((p && p.s) || '').slice(0, 8), u: String((p && p.u) || '').slice(0, 400) })) }),   /* v936 — صور الباب لشاشة البداية */
   version: process.versions.electron ? 'electron ' + process.versions.electron : 'electron',
   platform: process.platform,
@@ -67,7 +67,8 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   setBadge: (n) => ipcRenderer.send('tf-badge', Math.max(0, Math.min(999, Number(n) || 0))),
   focus: () => ipcRenderer.send('tf-focus'),
   /* 1.9.8 — نافذة العمل: الشفافيّة · الشريط المصغّر · فوق البرامج */
-  pinSet: (o) => ipcRenderer.send('tf-pin-set', { opacity: Number(o && o.opacity) || 0, mode: (o && (o.mode === 'compact' || o.mode === 'full')) ? o.mode : '', top: (o && typeof o.top === 'boolean') ? o.top : null }),
+  pinSet: (o) => ipcRenderer.send('tf-pin-set', { opacity: Number(o && o.opacity) || 0, mode: (o && (o.mode === 'compact' || o.mode === 'full')) ? o.mode : '', top: (o && typeof o.top === 'boolean') ? o.top : null, glass: (o && typeof o.glass === 'number') ? o.glass : null }),
+  pinGlass: () => ipcRenderer.invoke('tf-pin-glass'),   /* 1.9.30 (v2199) — هل يقدر النظام على الزجاج خلف نافذة «النص كاملا»؟ */
   caps: () => ipcRenderer.invoke('tf-desk-caps'),
   pick: (k) => ipcRenderer.invoke('tf-desk-pick', String(k || '')),
   fsAuto: (o) => ipcRenderer.invoke('tf-fs-auto', { show: String((o && o.show) || ''), title: String((o && o.title) || ''), ref: String((o && o.ref) || ''), role: String((o && o.role) || ''), day: String((o && o.day) || '') }),   /* 1.9.7 — ويوم البثّ */
@@ -112,6 +113,12 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   inewsDiscover: (o) => ipcRenderer.invoke('tf-inews-discover', inewsArg(o)),   /* 1.9.23 (v1793) — اكتشف النشرات */
   inewsDemo: (o) => ipcRenderer.invoke('tf-inews-demo', { on: !!(o && o.on === true) }),   /* 1.9.24 (v1800) — جرّب بلا iNews */
   inewsCheck: (o) => ipcRenderer.invoke('tf-inews-check', inewsArg(o)),   /* 1.9.24 (v1800) — فحصٌ شامل */
+  /* 1.9.28 (v2150) — حساب iNews للمحرّر على هذا الجهاز: الحالة (بلا كلمة المرور أبداً) · الدخول وحفظه · المسح · القراءة بحسابه */
+  inewsMe: (o) => ipcRenderer.invoke('tf-inews-me', Object.assign({ op: String((o && o.op) || '').slice(0, 8), acct: String((o && o.acct) || '').slice(0, 64), remember: !!(o && o.remember === true) },
+    (o && o.user !== undefined) ? { user: String(o.user || '').slice(0, 80) } : {}, (o && o.password !== undefined) ? { password: String(o.password || '').slice(0, 160) } : {},
+    inewsArg({ hosts: o && o.hosts, queues: o && o.queues, matField: o && o.matField }))),
+  /* 1.9.28 (v2150) — whisper.cpp بضغطة: الحجم قبل التنزيل · التنزيل بالبصمة · الإلغاء · «جرّب التفريغ» */
+  asrGet: (o) => ipcRenderer.invoke('tf-asr-get', { op: String((o && o.op) || '').slice(0, 8), what: (o && o.what) === 'bin' ? 'bin' : 'model', model: (o && o.model) === 'small' ? 'small' : 'base' }),
   /* 1.9.14 (v1018) — النسخ الاحتياطيّ اليوميّ إلى مجلّد الأدمن */
   backup: {
     pick: () => ipcRenderer.invoke('tf-backup-pick'),
@@ -131,7 +138,8 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   },
   on: (ch, cb) => {
     if ((ch === 'tf-splash-login' || ch === 'tf-splash-lang') && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }   /* 1.9.10 — واللغة من شاشة البداية */   /* v936 — الدخول من شاشة البداية */
-    if (ch === 'tf-inews-rundown' && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }   /* 1.9.6 (v752) — لقطة iNews: القناة التاسعة باسمها */
+    if (ch === 'tf-inews-rundown' && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }
+    if (ch === 'tf-asr-get-progress' && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }   /* 1.9.28 (v2150) — تقدّم تنزيل whisper.cpp: قناةٌ باسمها   /* 1.9.6 (v752) — لقطة iNews: القناة التاسعة باسمها */
     if (!['tf-fs-arrived', 'tf-media-progress', 'tf-media-ready', 'tf-media-failed', 'tf-avid-progress', 'tf-update-state', 'tf-agent-file', 'tf-llm-pull'].includes(ch) || typeof cb !== 'function') return false;
     ipcRenderer.on(ch, (e, d) => cb(d));
     return true;

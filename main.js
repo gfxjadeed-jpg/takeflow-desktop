@@ -284,7 +284,7 @@ function createWindow() {
     if (!d || d.reason === 'clean-exit' || quitting) return;
     const now = Date.now(); while (crashes.length && now - crashes[0] > 300000) crashes.shift(); crashes.push(now);
     console.error('render-process-gone', d.reason, d.exitCode);
-    if (crashes.length > 3) return;
+    if (crashes.length > 3) { setTimeout(() => { try { if (win && !win.isDestroyed()) win.loadURL(offlineHTML('crash', SCREEN ? screenUrl() : CFG.url)); } catch (e) {} }, 1600); return; }   /* 1.9.28 (v2150) — كان: لا شيء، شاشةٌ فارغة */
     setTimeout(() => { try { if (win && !win.isDestroyed()) win.loadURL(SCREEN ? screenUrl() : CFG.url); } catch (e) {} }, 1500);
   });
   /* الصفحة لا تستجيب عشرين ثانية: تُعاد (اللوحة على الشاشة لا أحد يضغط عليها) — وتُلغى إن عادت تستجيب */
@@ -296,9 +296,7 @@ function createWindow() {
   win.webContents.on('did-fail-load', (ev, code, desc, url, isMain) => {
     if (!isMain || code === -3) return;
     bootFailed = true; splashSend({ stage: 'fail', code: Number(code) || 0, desc: String(desc || '').slice(0, 80) });   /* 1.9.9 — شاشة البداية تقول ذلك */
-    win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><html dir="rtl" lang="ar"><meta charset="utf-8"><body style="font-family:system-ui;background:#0a0e1a;color:#eee;display:grid;place-items:center;height:100vh;margin:0">
-      <div style="text-align:center;line-height:2"><b style="font-size:20px">تعذّر الوصول إلى الخادم</b><br>${desc || ''} (${code})<br><span style="opacity:.75">${CFG.url}</span><br><br>
-      <button onclick="location.href='${SCREEN ? screenUrl() : CFG.url}'" style="font:inherit;padding:10px 18px;border-radius:10px;border:0;background:#e8a020;color:#1a1305;font-weight:700;cursor:pointer">إعادة المحاولة</button></div></body></html><script>/* 1.9.1 (v717) — يعيد المحاولة وحده: حين تعود الشبكة فوراً، وإلّا كلّ عشرين ثانية */(function(){var u=${JSON.stringify(SCREEN ? screenUrl() : CFG.url)};function go(){location.href=u;}addEventListener('online',go);setTimeout(go,20000);})();</script>`));
+    win.loadURL(offlineHTML('net', SCREEN ? screenUrl() : CFG.url, code, desc));   /* 1.9.28 (v2150) — بلغتين، ما حدث وما يُفعل، ومحاولةٌ وحدها كلّ ١٥ ثانية وحين تعود الشبكة (كانت بالعربيّة وحدها) */
   });
 }
 
@@ -814,6 +812,20 @@ const WIN_CMD = {
    من صفحة المحطّة وحدها، وعلى نافذة tf-text-pin وحدها (PINWIN). الشريط: ٦٨٠×٦٤ في مكانه، والعودة إلى المقاس السابق. */
 let PINWIN = null;
 const PIN_BAR = { width: 680, height: 64 };
+/* 1.9.30 (v2199) — زجاج نافذة «النص كاملا»: الإبهام من النظام نفسه (ويندوز 11 من 22H2: acrylic · ماك: vibrancy). ما خلف النافذة يُبهَم والنصّ يبقى معتماً —
+   بخلاف setOpacity التي تبهت النافذة كلّها. حيث لا يقدر النظام يبقى الجواب false والنافذة صلبة. القوّة نفسها ترسمها الصفحة (لون اللوحة فوق الزجاج) */
+function pinGlassKind() {
+  if (process.platform === 'darwin') return 'mac';
+  if (process.platform === 'win32' && Number(String(require('os').release()).split('.')[2] || 0) >= 22621) return 'win';
+  return '';
+}
+function pinGlassSet(p, on) {
+  const k = pinGlassKind(); if (!k || !!p._tfGlass === on) return;
+  p._tfGlass = on;
+  p.setBackgroundColor(on ? '#00000000' : '#0f1320');
+  if (k === 'win') p.setBackgroundMaterial(on ? 'acrylic' : 'none'); else p.setVibrancy(on ? 'under-window' : null);
+}
+ipcMain.handle('tf-pin-glass', (ev) => fromApp(ev) && pinGlassKind() !== '');
 ipcMain.on('tf-pin-set', (ev, o) => {
   if (!fromApp(ev)) return;
   const p = PINWIN; if (!p || (typeof p.isDestroyed === 'function' && p.isDestroyed())) return;
@@ -832,6 +844,7 @@ ipcMain.on('tf-pin-set', (ev, o) => {
       p.setMinimumSize(320, 300); p.setBounds(f);
     }
     if (o.top === true || o.top === false) p.setAlwaysOnTop(o.top, 'floating');
+    if (typeof o.glass === 'number' && isFinite(o.glass)) pinGlassSet(p, o.glass > 0);
   } catch (e) { console.error('pin-set', e.message); }
 });
 ipcMain.on('tf-win-cmd', (ev, name) => {
@@ -904,6 +917,7 @@ const BOOT_STAGES = ['page', 'auth', 'data', 'ready'];
 ipcMain.on('tf-boot', (ev, o) => {
   if (!fromApp(ev)) return;
   o = (o && typeof o === 'object') ? o : {};
+  if (o.num === 'latn' || o.num === 'arab') { const m0 = splashMeta(); if (m0.num !== o.num) splashMetaSave({ num: o.num }); }   /* 1.9.29 (v2153) — نظام الأرقام من إعدادات البرنامج لصفحة «لا اتّصال» (قبل حارس الخطوات: كلّ خطوةٍ تحمله) */
   const stage = BOOT_STAGES.includes(o.stage) ? o.stage : '';
   if (!stage) return;
   if (BOOT_STAGES.indexOf(stage) < BOOT_STAGES.indexOf(splashLast.stage)) return;   /* لا رجوع إلى خطوةٍ سابقة في التحميل نفسه (إعادة التحميل تبدأ من net) */
@@ -1570,7 +1584,7 @@ ipcMain.handle('tf-agent-scan', async (ev) => {
   return { ok: true, day, on: AGENT.on, files };
 });
 ipcMain.handle('tf-desk-caps', (ev) => fromApp(ev)
-  ? { v: '1.9.27', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
+  ? { v: '1.9.30', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, pinGlass: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
   : {});
 /* 1.9.1 (v715) — «أعد التسمية» من تقرير الاستلام: في المجلّد نفسه وحده داخل جذر المصدر · اسمٌ آمن بلا مسار ولا امتدادٍ آخر ·
    لا يكتب فوق ملفٍّ موجود. الوكيل يرى الاسم الجديد في دورته التالية فيستلمه بقاعدته. */
@@ -2511,3 +2525,238 @@ ipcMain.handle('tf-inews-discover', async (ev, o) => {
   catch (e) { return { ok: false, step: 'net', error: String((e && e.message) || e).slice(0, 200) }; }
   finally { INEWS.finding = false; }
 });
+
+/* ═══ الغلاف 1.9.28 (v2150) — حساب iNews لكلّ محرّر · whisper.cpp بضغطة · صفحتا الانقطاع والتعطّل بلغتين · روابط takeflow:// ═══
+   ① محمد: «كل محرّر بيدخل iNews بحسابه، بينحفظ مرّة وحدة». حساب الجسر (INEWS) يبقى للمحطّة. حساب المحرّر:
+      • يُحفظ على هذا الجهاز وحده مشفّراً بمفتاح النظام (safeStorage) في userData/inews-me.bin، لكلّ حساب TakeFlow مفتاحه (acct)،
+        فحسابان على جهازٍ واحد لا يتشاركان. بلا تشفيرٍ من النظام: في ذاكرة التشغيل وحدها حتّى يُغلق التطبيق.
+      • لا يُرسل إلى Supabase، ولا يُسجَّل (inews.js يكتب PASS ****)، ولا تعود كلمة المرور إلى الصفحة في أيّ ردّ.
+      • الدخول يُختبر قبل الحفظ: wrong_password (٥٣٠) · unreachable (لا خادم يردّ) · no_hosts (لم يُضبط خادم iNews).
+      • القراءة بحساب المحرّر (op 'read') لقطةٌ تُعرض له وحده (personal:true) — الصفحة لا تكتبها في قاعدة المحطّة.
+   ② whisper.cpp: النموذج من مستودع ggerganov/whisper.cpp على Hugging Face والبرنامج (ويندوز) من إصدارات ggml-org/whisper.cpp على GitHub —
+      من قائمةٍ ثابتة هنا وحدها (لا رابط من الصفحة)، الحجم يُقال قبل التنزيل، والبصمة SHA-256 من المصدر نفسه تُطابَق قبل الاستعمال،
+      والملفّ الناقص أو المختلف يُحذف. التقدّم في tf-asr-get-progress. «جرّب التفريغ» ثانيةٌ صامتة إلى البرنامج والنموذج.
+   ③ الانقطاع والتعطّل: صفحةٌ بلغتين تقول ما حدث وما يُفعل، وتعيد المحاولة وحدها كلّ ١٥ ثانية وحين تعود الشبكة؛ وبعد التعطّل الرابع
+      في خمس دقائق صفحةٌ بزرّ «أعِد التحميل» بدل شاشةٍ فارغة. التحديث الفاشل يُعاد بعد نصف ساعة لا بعد ستّ ساعات.
+   ④ takeflow://open/<مسار> يفتح الصفحة في التطبيق (المسار حروفٌ وأرقام و/ - _ وحدها، ويصير #<مسار>). */
+const INME_FILE = () => path.join(app.getPath('userData'), 'inews-me.bin');
+const INME = { mem: {} };
+const INME_ACCT = /^[A-Za-z0-9_-]{1,64}$/;
+function inmeLoad() {
+  try { if (!credCan() || !fs.existsSync(INME_FILE())) return {}; const o = JSON.parse(safeStorage.decryptString(fs.readFileSync(INME_FILE()))); return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {}; }
+  catch (e) { return {}; }   /* ملفٌّ تالف أو من مستخدم نظامٍ آخر: كأن لا شيء محفوظ */
+}
+function inmeWrite(all) { fs.writeFileSync(INME_FILE(), safeStorage.encryptString(JSON.stringify(all)), { mode: 0o600 }); }
+function inmeGet(acct) { return INME.mem[acct] || inmeLoad()[acct] || null; }
+/* العنوان: ما كتبه المحرّر الآن ← ما حُفظ مع حسابه على هذا الجهاز ← جسر هذا الجهاز إن كان هو الجسر. لا يأتي من إعداد المحطّة (قاعدة v752) */
+function inmeHosts(o, rec) {
+  const hs = Array.isArray(o && o.hosts) ? o.hosts.map((h) => String(h || '').trim()).filter(Boolean) : [];
+  const list = (hs.length ? hs : (rec && Array.isArray(rec.hosts) && rec.hosts.length) ? rec.hosts : ((INEWS.cfg && INEWS.cfg.hosts) || [])).slice(0, IN_LIMITS.hosts);
+  return list.every((h) => IN_HOST.test(h) && inews.parseHost(h)) ? list : null;
+}
+function inmeErr(e) {
+  const c = String((e && e.code) || '');
+  if (c === 'E530' || c === 'E331' || c === 'E332') return 'wrong_password';
+  if (c === 'EHOSTS') return 'no_hosts';
+  return 'unreachable';
+}
+async function inmeLogin(hosts, user, pw) { const c = await inews.connect({ hosts, user, password: pw }); try { await c.quit(); } catch (e) {} return c.host || ''; }
+function inmeState(acct) { const s = inmeGet(acct); return { ok: true, user: s ? String(s.user) : '', saved: !!(s && !INME.mem[acct]), session: !!INME.mem[acct], at: s ? Number(s.at) || 0 : 0, canStore: credCan(), hosts: inmeHosts({}, s) || [] }; }   /* العنوان ليس سرّاً: يُعاد ليُملأ في النافذة — كلمة المرور لا */
+ipcMain.handle('tf-inews-me', async (ev, o) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  o = (o && typeof o === 'object') ? o : {};
+  const op = String(o.op || ''), acct = String(o.acct || '');
+  if (!INME_ACCT.test(acct)) return { ok: false, error: 'bad_acct' };
+  if (op === 'state') return inmeState(acct);
+  if (op === 'clear') {
+    delete INME.mem[acct];
+    try { if (credCan()) { const all = inmeLoad(); delete all[acct]; if (Object.keys(all).length) inmeWrite(all); else fs.rmSync(INME_FILE(), { force: true }); } } catch (e) {}
+    return inmeState(acct);
+  }
+  const hosts = inmeHosts(o, op === 'read' ? inmeGet(acct) : null);
+  if (!hosts) return { ok: false, error: 'bad_hosts' };
+  if (!hosts.length) return { ok: false, error: 'no_hosts' };
+  if (op === 'set') {
+    const user = String(o.user || '').trim(), pw = String(o.password || '');
+    if (!user || user.length > IN_LIMITS.user || /[\r\n\s]/.test(user)) return { ok: false, error: 'bad_user' };
+    if (!pw || pw.length > IN_LIMITS.password || /[\r\n]/.test(pw)) return { ok: false, error: 'bad_password' };
+    let host = '';
+    try { host = await inmeLogin(hosts, user, pw); } catch (e) { return { ok: false, error: inmeErr(e) }; }
+    const rec = { user, pw, hosts, at: Date.now() };
+    if (o.remember === true && credCan()) {
+      try { const all = inmeLoad(); all[acct] = rec; inmeWrite(all); delete INME.mem[acct]; } catch (e) { return { ok: false, error: 'write' }; }
+    } else INME.mem[acct] = rec;
+    return Object.assign(inmeState(acct), { host });
+  }
+  if (op === 'read') {
+    const s = inmeGet(acct);
+    if (!s) return { ok: false, error: 'no_account' };
+    const v = inValid({ hosts, queues: Array.isArray(o.queues) ? o.queues : [], matField: o.matField }, {});
+    if (v.error) return { ok: false, error: v.error };
+    if (!v.cfg.queues.length) return { ok: false, error: 'no_queues' };
+    try {
+      const snap = await inews.pollOnce({ hosts, user: s.user, password: s.pw, queues: v.cfg.queues, matField: v.cfg.matField, withBody: false });
+      if (!snap.ok && (snap.results || []).every((r) => !r.ok)) return { ok: false, error: /530/.test(String(snap.error || '')) ? 'wrong_password' : 'unreachable' };
+      return Object.assign({ personal: true, user: s.user }, snap);
+    } catch (e) { return { ok: false, error: inmeErr(e) }; }
+  }
+  return { ok: false, error: 'op' };
+});
+
+/* ② whisper.cpp بضغطة */
+const ASRGET = { busy: false, ctl: null };
+const ASRGET_MODELS = { base: 'ggml-base.bin', small: 'ggml-small.bin' };
+const ASRGET_MAX = 700 * 1048576;
+const ASRGET_HF = 'https://huggingface.co/api/models/ggerganov/whisper.cpp?blobs=true';
+const ASRGET_GH = 'https://api.github.com/repos/ggml-org/whisper.cpp/releases/latest';
+function asrgetDir() { const d = path.join(app.getPath('userData'), 'whisper'); fs.mkdirSync(d, { recursive: true }); return d; }
+async function asrgetJson(u) { const r = await fetch(u, { headers: { 'User-Agent': 'TakeFlow-Desktop', Accept: 'application/json' }, redirect: 'follow' }); if (!r.ok) throw Object.assign(new Error('http ' + r.status), { code: 'EHTTP' }); return r.json(); }
+/* ما يُنزَّل: { url, name, size, sha } من المصدر الثابت وحده */
+async function asrgetPlan(what, model) {
+  if (what === 'model') {
+    const name = ASRGET_MODELS[model]; if (!name) throw Object.assign(new Error('model'), { code: 'EBAD' });
+    const j = await asrgetJson(ASRGET_HF);
+    const s = (Array.isArray(j.siblings) ? j.siblings : []).find((x) => x && x.rfilename === name);
+    const sha = s && s.lfs && /^[a-f0-9]{64}$/.test(String(s.lfs.sha256 || '')) ? s.lfs.sha256 : '';
+    const size = Number((s && s.lfs && s.lfs.size) || (s && s.size) || 0);
+    if (!sha || !size) throw Object.assign(new Error('no hash'), { code: 'ENOHASH' });
+    return { url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/' + name, name, size, sha };
+  }
+  if (what === 'bin') {
+    if (process.platform !== 'win32') throw Object.assign(new Error('platform'), { code: 'EPLATFORM' });
+    const j = await asrgetJson(ASRGET_GH);
+    const a = (Array.isArray(j.assets) ? j.assets : []).find((x) => x && /^whisper-bin-x64\.zip$/i.test(String(x.name || '')));
+    const sha = a && /^sha256:[a-f0-9]{64}$/.test(String(a.digest || '')) ? String(a.digest).slice(7) : '';
+    if (!a || !sha || !a.size) throw Object.assign(new Error('no hash'), { code: 'ENOHASH' });
+    const u = String(a.browser_download_url || '');
+    if (!/^https:\/\/github\.com\/ggml-org\/whisper\.cpp\/releases\/download\//.test(u)) throw Object.assign(new Error('url'), { code: 'EBAD' });
+    return { url: u, name: 'whisper-bin-x64.zip', size: Number(a.size), sha, tag: String(j.tag_name || '').slice(0, 40) };
+  }
+  throw Object.assign(new Error('what'), { code: 'EBAD' });
+}
+function asrgetSend(p) { try { if (win && !win.isDestroyed()) win.webContents.send('tf-asr-get-progress', p); } catch (e) {} }
+async function asrgetDownload(plan, what) {
+  if (plan.size > ASRGET_MAX) throw Object.assign(new Error('big'), { code: 'EBIG' });
+  const dir = asrgetDir(), part = path.join(dir, plan.name + '.part'), dest = path.join(dir, plan.name);
+  const ctl = new AbortController(); ASRGET.ctl = ctl;
+  const hash = require('crypto').createHash('sha256');
+  let got = 0, last = 0;
+  const r = await fetch(plan.url, { headers: { 'User-Agent': 'TakeFlow-Desktop' }, redirect: 'follow', signal: ctl.signal });
+  if (!r.ok || !r.body) throw Object.assign(new Error('http ' + r.status), { code: 'EHTTP' });
+  const out = fs.createWriteStream(part, { mode: 0o644 });
+  try {
+    for await (const chunk of r.body) {
+      got += chunk.length; if (got > plan.size + 1048576) throw Object.assign(new Error('size'), { code: 'ESIZE' });
+      hash.update(chunk);
+      if (!out.write(chunk)) await new Promise((res) => out.once('drain', res));
+      const now = Date.now(); if (now - last > 400) { last = now; asrgetSend({ what, got, size: plan.size, pct: Math.min(99, Math.floor(got * 100 / plan.size)) }); }
+    }
+    await new Promise((res, rej) => out.end((e) => (e ? rej(e) : res())));
+  } catch (e) { try { out.destroy(); } catch (x) {} try { fs.rmSync(part, { force: true }); } catch (x) {} throw e; }
+  if (got !== plan.size || hash.digest('hex') !== plan.sha) { try { fs.rmSync(part, { force: true }); } catch (x) {} throw Object.assign(new Error('verify'), { code: 'EVERIFY' }); }
+  fs.renameSync(part, dest);
+  asrgetSend({ what, got, size: plan.size, pct: 100, verified: true });
+  return dest;
+}
+function asrgetFind(dir, re, depth) {
+  if (depth > 4) return '';
+  let ents = []; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return ''; }
+  for (const d of ents) if (d.isFile() && re.test(d.name)) return path.join(dir, d.name);
+  for (const d of ents) if (d.isDirectory()) { const f = asrgetFind(path.join(dir, d.name), re, depth + 1); if (f) return f; }
+  return '';
+}
+function asrgetUnzip(zip) {
+  const to = path.join(path.dirname(zip), 'bin'); fs.rmSync(to, { recursive: true, force: true }); fs.mkdirSync(to, { recursive: true });
+  return new Promise((res, rej) => {
+    const p = spawn('tar', ['-xf', zip, '-C', to], { windowsHide: true, stdio: 'ignore' });   /* ويندوز ١٠ وما بعده: tar في النظام يفتح zip */
+    p.on('error', rej); p.on('close', (c) => (c === 0 ? res(to) : rej(Object.assign(new Error('unzip'), { code: 'EUNZIP' }))));
+  });
+}
+function asrgetSave(kind, v) {
+  ASR[kind] = v;
+  const f = path.join(app.getPath('userData'), 'config.json');
+  let cur = {}; try { cur = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { cur = Object.assign({}, CFG); }
+  cur.whisper = Object.assign({}, cur.whisper || {}, { [kind]: v });
+  fs.writeFileSync(f, JSON.stringify(cur, null, 2));
+}
+function asrgetErr(e) { const c = String((e && e.code) || ''); return c === 'EVERIFY' ? 'verify_failed' : c === 'EPLATFORM' ? 'platform' : c === 'ENOHASH' ? 'no_hash' : c === 'EBIG' || c === 'ESIZE' ? 'too_big' : c === 'EUNZIP' ? 'unzip' : (e && e.name === 'AbortError') ? 'cancelled' : 'net'; }
+/* ثانيةٌ صامتة WAV ١٦ كيلوهرتز: البرنامج يفتح النموذج ويخرج بلا خطأ — يكفي ليُعرف أنّ الاثنين يعملان */
+function asrgetSilence() { const n = 16000, b = Buffer.alloc(44 + n * 2); b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVE', 8); b.write('fmt ', 12); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(16000, 24); b.writeUInt32LE(32000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40); return b; }
+ipcMain.handle('tf-asr-get', async (ev, o) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  o = (o && typeof o === 'object') ? o : {};
+  const op = String(o.op || ''), what = o.what === 'bin' ? 'bin' : 'model', model = ASRGET_MODELS[o.model] ? String(o.model) : 'base';
+  if (op === 'cancel') { try { ASRGET.ctl && ASRGET.ctl.abort(); } catch (e) {} return { ok: true }; }
+  if (op === 'plan') {
+    try { const p = await asrgetPlan(what, model); return { ok: true, what, name: p.name, size: p.size, tag: p.tag || '', platform: process.platform }; }
+    catch (e) { return { ok: false, error: asrgetErr(e), platform: process.platform }; }
+  }
+  if (op === 'get') {
+    if (ASRGET.busy) return { ok: false, error: 'busy' };
+    ASRGET.busy = true;
+    try {
+      const p = await asrgetPlan(what, model), f = await asrgetDownload(p, what);
+      if (what === 'model') asrgetSave('model', f);
+      else { const dir = await asrgetUnzip(f); const exe = asrgetFind(dir, /^(whisper-cli|main)\.exe$/i, 0); if (!exe) throw Object.assign(new Error('exe'), { code: 'EUNZIP' }); asrgetSave('bin', exe); }
+      return Object.assign(asrState(), { got: what });
+    } catch (e) { return { ok: false, error: asrgetErr(e) }; }
+    finally { ASRGET.busy = false; ASRGET.ctl = null; }
+  }
+  if (op === 'test') {
+    if (!asrReady()) return { ok: false, error: 'not_set' };
+    if (ASR.busy) return { ok: false, error: 'busy' };
+    ASR.busy = true; let dir = ''; const t0 = Date.now();
+    try {
+      dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'tf-asrt-')); const wav = path.join(dir, 't.wav'); fs.writeFileSync(wav, asrgetSilence());
+      await new Promise((res, rej) => {
+        const p = spawn(ASR.bin, ['-m', ASR.model, '-f', wav, '-l', 'ar', '-oj', '-of', path.join(dir, 'o'), '-np'], { windowsHide: true, stdio: 'ignore' });
+        const t = setTimeout(() => { try { p.kill(); } catch (e) {} rej(Object.assign(new Error('timeout'), { code: 'ETIMEOUT' })); }, 120000);
+        p.on('error', (e) => { clearTimeout(t); rej(e); }); p.on('close', (c) => { clearTimeout(t); c === 0 ? res() : rej(Object.assign(new Error('exit'), { code: 'EXIT' })); });
+      });
+      return { ok: true, ms: Date.now() - t0, model: path.basename(ASR.model) };
+    } catch (e) { return { ok: false, error: e && e.code === 'ETIMEOUT' ? 'timeout' : e && e.code === 'ENOENT' ? 'not_set' : 'failed' }; }
+    finally { ASR.busy = false; if (dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} } }
+  }
+  return { ok: false, error: 'op' };
+});
+
+/* ③ صفحتا الانقطاع والتعطّل: بلغتين، ما حدث وما يُفعل، ومحاولةٌ وحدها كلّ ١٥ ثانية وحين تعود الشبكة */
+function offlineHTML(kind, target, code, desc) {
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const crash = kind === 'crash';
+  /* 1.9.29 (v2153) — محمد: «الأرقام عندي ما بدي ياها عربي… حاططها لاتيني». كان «١٥» ثابتاً في السطر العربيّ والعدّاد لاتينيّاً بجانبه.
+     الآن السطر العربيّ بنظام الأرقام المحفوظ من إعدادات البرنامج (عربيّة إن لم يُعرف بعد، كالبرنامج نفسه)، والسطر الإنكليزيّ لاتينيّ دائماً */
+  let latn = false; try { latn = splashMeta().num === 'latn'; } catch (e) {}
+  const arD = (x) => latn ? String(x) : String(x).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
+  const T = crash
+    ? { ar: 'توقّفت الصفحة أكثر من مرّة', en: 'The page stopped more than once', arD: 'غالباً نفاد الذاكرة. أغلق النوافذ الثقيلة ثمّ أعِد التحميل.', enD: 'Usually low memory. Close heavy windows, then reload.' }
+    : { ar: 'لا اتّصال بخادم TakeFlow', en: 'No connection to the TakeFlow server', arD: 'تأكّد من الشبكة أو الإنترنت. نحاول وحدنا كلّ ' + arD(15) + ' ثانية.', enD: 'Check the network or internet. We retry on our own every 15 seconds.' };
+  const tgt = esc(target), auto = crash ? '' : `const L=${latn ? 'true' : 'false'},D=x=>L?String(x):String(x).replace(/\\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d]);let n=15;const s=document.getElementById('n'),e=document.getElementById('ne');setInterval(()=>{n--;if(n<=0){location.href=T;}else{if(s)s.textContent=D(n);if(e)e.textContent=n;}},1000);addEventListener('online',()=>{location.href=T;});`;
+  return 'data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><html dir="rtl" lang="ar"><meta charset="utf-8"><title>TakeFlow</title>
+<body style="font-family:system-ui,'Segoe UI',Tahoma,sans-serif;background:#0a0e1a;color:#eef1f7;display:grid;place-items:center;min-height:100vh;margin:0">
+<main data-tf-offline="${crash ? 'crash' : 'net'}" style="max-width:520px;padding:24px;text-align:center;line-height:1.8">
+<h1 style="font-size:20px;margin:0 0 6px">${T.ar}</h1><p style="margin:0;opacity:.85">${T.arD}</p>
+<p lang="en" dir="ltr" style="margin:10px 0 0;opacity:.75">${T.en} — ${T.enD}</p>
+${code ? `<p dir="ltr" style="font-size:12px;opacity:.55;margin:10px 0 0">${esc(desc)} (${Number(code) || 0}) · ${tgt}</p>` : ''}
+<button id="r" onclick="location.href=T" style="font:inherit;margin-top:18px;padding:10px 20px;border-radius:10px;border:0;background:#e8a020;color:#1a1305;font-weight:700;cursor:pointer">${crash ? 'أعِد التحميل · Reload' : 'أعِد المحاولة الآن · Retry now'}</button>
+${crash ? '' : `<p style="font-size:13px;opacity:.6;margin-top:10px">المحاولة التالية بعد <b id="n">${arD(15)}</b> ثانية</p><p lang="en" dir="ltr" style="font-size:13px;opacity:.6;margin:2px 0 0">Next try in <b id="ne">15</b> seconds</p>`}
+</main><script>const T=${JSON.stringify(String(target))};${auto}</script></body></html>`);
+}
+/* التحديث الفاشل: يُعاد بعد نصف ساعة (كان ينتظر الدورة التالية بعد ستّ ساعات) — مرّةً لكلّ خطأ */
+let UPD_RETRY = null;
+setInterval(() => { if (UPD.state === 'error' && UPD.configured && !UPD_RETRY) UPD_RETRY = setTimeout(() => { UPD_RETRY = null; updateCheck('retry').catch(() => {}); }, 30 * 60000); }, 60000);
+
+/* ④ takeflow://open/<مسار> */
+const DEEP_RE = /^takeflow:\/\/open\/([A-Za-z0-9/_-]{1,120})\/?$/i;
+function deepRoute(argv) { for (const a of (argv || [])) { const m = DEEP_RE.exec(String(a || '')); if (m) return m[1]; } return ''; }
+function deepOpen(route) {
+  if (!route || !win || win.isDestroyed()) return false;
+  let base = ''; try { const u = new URL(CFG.url); if (!/^https:$/.test(u.protocol)) return false; base = u.origin + u.pathname; } catch (e) { return false; }
+  try { win.loadURL(base + '#' + route); showWin(); return true; } catch (e) { return false; }
+}
+try {
+  if (!SCREEN && typeof app.setAsDefaultProtocolClient === 'function') { try { app.setAsDefaultProtocolClient('takeflow'); } catch (e) {} }   /* لوحة الهواء لا تأخذ الروابط */
+  app.on('second-instance', (e2, argv) => { const r = deepRoute(argv); if (r) deepOpen(r); });
+  app.on('open-url', (e2, url) => { try { e2.preventDefault(); } catch (x) {} const r = deepRoute([url]); if (r) { if (win) deepOpen(r); else app.once('browser-window-created', () => setTimeout(() => deepOpen(r), 1500)); } });
+  app.on('ready', () => { const r = deepRoute(process.argv); if (r) setTimeout(() => deepOpen(r), 2500); });
+} catch (e) { console.error('deep link', e.message); }
