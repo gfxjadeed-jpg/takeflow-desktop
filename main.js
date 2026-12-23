@@ -70,7 +70,7 @@
    وفتح المسارات مقيّدٌ بشكل مسارٍ محلّيّ/شبكيّ لا رابط. وكلّ قنوات 1.2 من صفحة المحطة وحدها،
    والمعاينة برمزٍ عشوائيّ يصدره الغلاف لملفٍّ بعينه — لا مسار في الرابط.
    ═══════════════════════════════════════════════════════════════════ */
-const { app, BrowserWindow, shell, ipcMain, Menu, session, dialog, Tray, nativeImage, Notification, protocol, powerSaveBlocker, safeStorage } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, Menu, session, dialog, Tray, nativeImage, Notification, protocol, powerMonitor, powerSaveBlocker, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -477,6 +477,7 @@ else {
   app.on('before-quit', () => { quitting = true; saveState(); });
   if (process.platform === 'win32') app.setAppUserModelId('tv.takeflow.desktop');   /* إشعارات ويندوز باسم البرنامج */
   app.whenReady().then(() => {
+    idleWatch();   /* 1.9.31 */
     /* الإشعارات والحافظة مسموحة لموقع المحطة وحده — الباقي يُرفض.
        1.4.1 — والكتابة في مجلّدٍ يختاره المستخدم (fileSystem — File System Access في Electron 30+): كان يُرفض بصمت،
        فـ«اختر مجلّداً» في الاستوديو لا يختار شيئاً وتنزل الصور مضغوطةً إلى التنزيلات. المستخدم يختار المجلّد بنفسه
@@ -1583,8 +1584,13 @@ ipcMain.handle('tf-agent-scan', async (ev) => {
   }
   return { ok: true, day, on: AGENT.on, files };
 });
+/* ═══ 1.9.31 (v2239) — عدّاد العمل: منذ كم ثانية لُمس الكمبيوتر، وهل الشاشة مقفلة. رقمٌ واحد وعلامة — لا مفتاح ولا نافذة ولا اسم برنامج ═══ */
+let idleLocked = false, idleL = false, idleP = false;   /* مقفلة أو نائم — من يصحو ما زال على شاشة القفل */
+ipcMain.handle('tf-idle', (ev) => { if (!fromApp(ev)) return null; let s = null; try { s = powerMonitor.getSystemIdleTime(); } catch (e) {} return { s: Number.isFinite(s) ? Math.max(0, Math.round(s)) : null, locked: idleLocked }; });
+function idleSend() { const v = idleL || idleP; if (idleLocked === v) return; idleLocked = v; try { if (win && !win.isDestroyed()) win.webContents.send('tf-idle', { locked: v, at: Date.now() }); } catch (e) {} }
+function idleWatch() { try { powerMonitor.on('lock-screen', () => { idleL = true; idleSend(); }); powerMonitor.on('unlock-screen', () => { idleL = false; idleSend(); }); powerMonitor.on('suspend', () => { idleP = true; idleSend(); }); powerMonitor.on('resume', () => { idleP = false; idleSend(); }); } catch (e) {} }
 ipcMain.handle('tf-desk-caps', (ev) => fromApp(ev)
-  ? { v: '1.9.30', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, pinGlass: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
+  ? { v: '1.9.31', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, pinGlass: true, idle: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
   : {});
 /* 1.9.1 (v715) — «أعد التسمية» من تقرير الاستلام: في المجلّد نفسه وحده داخل جذر المصدر · اسمٌ آمن بلا مسار ولا امتدادٍ آخر ·
    لا يكتب فوق ملفٍّ موجود. الوكيل يرى الاسم الجديد في دورته التالية فيستلمه بقاعدته. */

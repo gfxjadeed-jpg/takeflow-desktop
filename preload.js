@@ -70,6 +70,7 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   pinSet: (o) => ipcRenderer.send('tf-pin-set', { opacity: Number(o && o.opacity) || 0, mode: (o && (o.mode === 'compact' || o.mode === 'full')) ? o.mode : '', top: (o && typeof o.top === 'boolean') ? o.top : null, glass: (o && typeof o.glass === 'number') ? o.glass : null }),
   pinGlass: () => ipcRenderer.invoke('tf-pin-glass'),   /* 1.9.30 (v2199) — هل يقدر النظام على الزجاج خلف نافذة «النص كاملا»؟ */
   caps: () => ipcRenderer.invoke('tf-desk-caps'),
+  idle: () => ipcRenderer.invoke('tf-idle'),   /* 1.9.31 (v2239) — منذ كم ثانية لُمس الكمبيوتر: رقمٌ واحد لا أكثر */
   pick: (k) => ipcRenderer.invoke('tf-desk-pick', String(k || '')),
   fsAuto: (o) => ipcRenderer.invoke('tf-fs-auto', { show: String((o && o.show) || ''), title: String((o && o.title) || ''), ref: String((o && o.ref) || ''), role: String((o && o.role) || ''), day: String((o && o.day) || '') }),   /* 1.9.7 — ويوم البثّ */
   fsCheck: (p) => ipcRenderer.invoke('tf-fs-check', String(p || '')),
@@ -140,7 +141,7 @@ contextBridge.exposeInMainWorld('tfDesktop', {
     if ((ch === 'tf-splash-login' || ch === 'tf-splash-lang') && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }   /* 1.9.10 — واللغة من شاشة البداية */   /* v936 — الدخول من شاشة البداية */
     if (ch === 'tf-inews-rundown' && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }
     if (ch === 'tf-asr-get-progress' && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }   /* 1.9.28 (v2150) — تقدّم تنزيل whisper.cpp: قناةٌ باسمها   /* 1.9.6 (v752) — لقطة iNews: القناة التاسعة باسمها */
-    if (!['tf-fs-arrived', 'tf-media-progress', 'tf-media-ready', 'tf-media-failed', 'tf-avid-progress', 'tf-update-state', 'tf-agent-file', 'tf-llm-pull'].includes(ch) || typeof cb !== 'function') return false;
+    if (!['tf-fs-arrived', 'tf-media-progress', 'tf-media-ready', 'tf-media-failed', 'tf-avid-progress', 'tf-update-state', 'tf-agent-file', 'tf-llm-pull', 'tf-idle'].includes(ch) || typeof cb !== 'function') return false;
     ipcRenderer.on(ch, (e, d) => cb(d));
     return true;
   },
