@@ -278,17 +278,42 @@ async function connectOne(o) {
   } catch (e) { client.destroy(); throw e; }
   return client;
 }
-/* الخوادم بالترتيب: فشل الاتصال أو ٥٣٠ يمرّ إلى التالي، وآخر خطأٍ يُعاد إن فشلت كلّها */
+/* ═══ 1.9.32 (v2255) — عنوانٌ وحسابٌ احتياطيّان ═══
+   محمد: «ممكن نحط كذا يوزر بحال وقفت الاول يشتغل الثاني الباك اب لحاله، حتى ما يصير شيء على الهواء».
+   connect تجرّب العناوين بترتيبها، وعلى كلّ عنوانٍ الحسابات بترتيبها:
+     • العنوان لا يجيب (شبكة · مهلة) ← العنوان التالي مباشرةً: حسابٌ آخر على عنوانٍ لا يجيب لن يفيد
+     • الدخول مرفوض (٥٣٠ · أو ٤٢١ «الجلسات ممتلئة») ← الحساب التالي على العنوان نفسه
+   opts: hosts · accts: [{ user, password }] (أو user وpassword وحدهما كما كان) · prefer: { host, user } يُجرَّب أوّلاً ·
+         skip(host, user) ← لا يُجرَّب · onTry(host, user, error | null) بعد كلّ محاولة.
+   الخطأ الذي يُعاد حين تفشل كلّها هو أوضحها: رفض الدخول قبل ردٍّ آخر من الخادم قبل «لا يجيب». */
+const AWAY = /^E(421|430|530|532)$/;
+const isReply = (e) => /^E\d{3}$/.test(String((e && e.code) || ''));
+const errRank = (e) => (AWAY.test(String((e && e.code) || '')) ? 3 : isReply(e) ? 2 : 1);
+const hostKey = (h) => h.host + ':' + h.port;
+function hostsOf(o) { return (Array.isArray(o.hosts) ? o.hosts : [o.host]).map((h) => parseHost(h)).filter(Boolean); }
+function acctsOf(o) {
+  const L = (Array.isArray(o.accts) ? o.accts : []).map((a) => ({ user: String((a && a.user) || ''), password: String((a && a.password) || '') })).filter((a) => a.user && a.password);
+  return L.length ? L : [{ user: String(o.user || ''), password: String(o.password || '') }];
+}
+function toFront(list, hit) { const i = list.findIndex(hit); return i > 0 ? [list[i]].concat(list.slice(0, i), list.slice(i + 1)) : list; }
 async function connect(opts) {
-  const o = opts || {};
-  const hosts = (Array.isArray(o.hosts) ? o.hosts : [o.host]).map((h) => parseHost(h)).filter(Boolean);
+  const o = opts || {}, P = o.prefer || {};
+  const hosts = toFront(hostsOf(o), (h) => hostKey(h) === P.host), accts = toFront(acctsOf(o), (a) => a.user === P.user);
   if (!hosts.length) throw err('EHOSTS', 'no hosts');
-  let last = null;
+  const tell = (h, a, e) => { if (typeof o.onTry === 'function') { try { o.onTry(hostKey(h), a.user, e || null); } catch (x) {} } };
+  let worst = null;
   for (const h of hosts) {
-    try { return await connectOne(Object.assign({}, o, h)); }
-    catch (e) { last = e; if (e.code === 'E530' || !/^E\d{3}$/.test(String(e.code || ''))) continue; throw e; }   /* ردٌّ رقميّ آخر (مثل ٥٥٠) خطأٌ من الخادم نفسه لا من الشبكة */
+    for (const a of accts) {
+      if (typeof o.skip === 'function' && o.skip(hostKey(h), a.user)) continue;
+      try { const c = await connectOne(Object.assign({}, o, h, a)); c.user = a.user; tell(h, a, null); return c; }
+      catch (e) {
+        tell(h, a, e);
+        if (!worst || errRank(e) > errRank(worst)) worst = e;
+        if (!AWAY.test(String(e.code || ''))) break;
+      }
+    }
   }
-  throw last || err('ECONN', 'no host answered');
+  throw worst || err('ECONN', 'no host answered');
 }
 
 /* ── الدورة ── */
@@ -316,9 +341,12 @@ async function pollOnce(opts) {
   try { c = await connect(o); }
   catch (e) { snap.error = String((e && e.message) || e); snap.code = e && e.code; return snap; }
   snap.host = c.host;
+  Object.defineProperty(snap, 'user', { value: c.user, enumerable: false });   /* 1.9.32 (v2255) — اسم الحساب لا يخرج في اللقطة: pollBest وحدها تقرؤه */
+  const onQueue = (now, done) => { if (typeof o.onQueue === 'function') { try { o.onQueue(now, done || null); } catch (x) {} } };   /* 1.9.32 (v2255) — «افحص كلّ شيء» يقول أيّ نشرةٍ تُقرأ الآن وما وُجد في التي قبلها */
   let budget = MAX_BYTES;
   try {
     for (const q of queues) {
+      onQueue(q, snap.results[snap.results.length - 1]);
       const r = { queue: q.q, bulletin: q.bulletin, ok: false, error: '', n: 0, skipped: 0, subQueues: [], stories: [] };
       snap.results.push(r);
       try { await c.cwd(q.q); }
@@ -351,6 +379,7 @@ async function pollOnce(opts) {
       r.header = headerOf(head.slice(0, 8));
       r.stories.forEach((st) => { if (!st.kind && r.header.name && !st.page && st.title === r.header.name) st.kind = 'hdr'; });   /* سطر اسم النشرة رأسٌ أيضاً */
     }
+    onQueue(null, snap.results[snap.results.length - 1]);
     snap.ok = true;
   } catch (e) {
     snap.error = String((e && e.message) || e); snap.code = e && e.code;
@@ -358,6 +387,98 @@ async function pollOnce(opts) {
   } finally { snap.enc = c.enc || 'utf8'; await c.quit(); }   /* 1.9.25 (v1878) — الترميز الذي قُرئ به: utf8 · cp1256 */
   if (cache && snap.ok) for (const k of Array.from(cache.keys())) if (!seen.has(k)) cache.delete(k);
   return snap;
+}
+
+/* ═══ 1.9.32 (v2255) — pollBest: دورةٌ لا تتوقّف بتوقّف حسابٍ أو عنوان ═══
+   mem ذاكرة الجسر بين الدورات (يُفرغها main حين يتغيّر الإعداد):
+     cur      الزوج الذي يقرأ الآن { host, user } — تبدأ به كلّ دورة، فلا يُجرَّب المتوقّف كلّ عشر ثوان
+     hs · as  حال كلّ عنوانٍ وكلّ حساب من آخر محاولة { ok, at, code } — لصفحة الإعدادات
+     back     موعد تجربة الأساسيّ من جديد: ٢ ← ٤ ← ٨ ← ١٥ دقيقة (والمرفوض ٥ ← ١٥ ← ٣٠ ← ٦٠: الدخول المرفوض كثيراً قد يقفل الحساب)
+     hold     ثلاث دوراتٍ رُفضت فيها الحسابات كلّها ← تجربةٌ كلّ دقيقة لا كلّ عشر ثوان
+   في الدورة الواحدة: فشل الدخول أو انقطع في منتصف القراءة أو رُفضت النشرات كلّها على هذا الحساب ← الزوج التالي في الدورة نفسها،
+   فلا يمرّ على الفريق رن داون فارغ. تعيد اللقطة ومعها via: { h, a, hn, an } (أرقامٌ لا أسماء)، أو null حين لا تُجرَّب (hold). */
+const BACK_NET = [2, 4, 8, 15], BACK_AWAY = [5, 15, 30, 60], MIN = 60000;
+async function pollBest(opts, mem) {
+  const o = opts || {}, m = mem || {}, now = typeof o.now === 'function' ? o.now : Date.now;
+  const hosts = hostsOf(o).map(hostKey), users = acctsOf(o).map((a) => a.user), pairs = hosts.length * users.length;
+  m.hs = m.hs || {}; m.as = m.as || {};
+  if (m.hold && now() < m.hold) return null;
+  const dead = new Set();
+  const onTry = (h, u, e) => {
+    const at = now(), code = e ? String(e.code || 'ECONN') : '';
+    const lost = !!e && !isReply(e);
+    m.hs[h] = { ok: !lost, at, code: lost ? code : '' };
+    if (!lost) m.as[u] = { ok: !e, at, code };
+    if (e) dead.add(AWAY.test(code) ? h + '|' + u : h);
+  };
+  const skip = (h, u) => dead.has(h) || dead.has(h + '|' + u);
+  const good = (s) => (s && s.results ? s.results.filter((r) => r.ok).length : 0);
+  let best = null, pair = null;
+  for (let i = 0; i < Math.max(1, pairs); i++) {
+    const snap = await pollOnce(Object.assign({}, o, { prefer: m.cur, skip, onTry }));
+    if (!best || (!best.host && snap.host) || good(snap) > good(best)) { best = snap; pair = snap.host ? { host: snap.host, user: snap.user } : null; }
+    if (!snap.host) break;                         /* لا حساب ولا عنوان بقي بلا تجربة */
+    const none = snap.results.length > 0 && !good(snap);
+    if (!snap.error && !none) break;               /* قُرئ كلّ شيء (نشرةٌ واحدة خاطئة الاسم ليست خطأ الحساب) */
+    if (!snap.error && none) {                     /* الحساب دخل ولم تُفتح له أيّ نشرة */
+      if (now() < (m.flat || 0)) break;            /* جُرّبت الحسابات كلّها قبل قليل: الاسم هو الخاطئ لا الحساب */
+      m.as[snap.user] = { ok: false, at: now(), code: 'E550' };
+    }
+    dead.add(snap.host + '|' + snap.user);
+  }
+  if (best.host && !good(best) && best.results.length && !best.error) m.flat = now() + 5 * MIN; else if (good(best)) m.flat = 0;
+  if (!best.host) {
+    m.refused = AWAY.test(String(best.code || '')) ? (m.refused || 0) + 1 : 0;
+    if (m.refused >= 3) m.hold = now() + MIN;
+    return best;
+  }
+  m.refused = 0; m.hold = 0;
+  const moved = !m.cur || m.cur.host !== pair.host || m.cur.user !== pair.user;
+  if (good(best) || !m.cur) {
+    m.cur = pair;
+    if (moved) { m.backN = 0; m.back = now() + backStep(m, hosts, users); }
+  }
+  /* العودة إلى الأساسيّ: دخولٌ صامت بعد القراءة لا قبلها، والدورة التالية تقرأ منه */
+  if (good(best) && pairs > 1 && !(m.cur.host === hosts[0] && m.cur.user === users[0]) && now() >= (m.back || 0)) {
+    const L = [[hosts[0], users[0]], [m.cur.host, users[0]], [hosts[0], m.cur.user]].filter((x) => !(x[0] === m.cur.host && x[1] === m.cur.user));
+    let home = null;
+    for (const x of L) { if (skip(x[0], x[1])) continue; if (await tryPair(o, x[0], x[1], onTry)) { home = x; break; } }
+    if (home) { m.cur = { host: home[0], user: home[1] }; m.backN = 0; } else m.backN = (m.backN || 0) + 1;
+    m.back = now() + backStep(m, hosts, users);
+  }
+  best.via = { h: hosts.indexOf(pair.host) + 1, a: users.indexOf(pair.user) + 1, hn: hosts.length, an: users.length };
+  return best;
+}
+/* المرفوض ينتظر أكثر من الذي لا يجيب */
+function backStep(m, hosts, users) {
+  const away = m.as[users[0]] && m.as[users[0]].ok === false && (!m.cur || m.cur.user !== users[0]), S = away ? BACK_AWAY : BACK_NET;
+  return S[Math.min(m.backN || 0, S.length - 1)] * MIN;
+}
+/* دخولٌ وفتح أوّل نشرةٍ بلا قراءة: هل هذا الزوج جاهز؟ */
+async function tryPair(o, host, user, onTry) {
+  const a = acctsOf(o).find((x) => x.user === user); if (!a) return false;
+  let c;
+  try { c = await connect(Object.assign({}, o, { hosts: [host], accts: [a], prefer: null, skip: null, onTry })); } catch (e) { return false; }
+  try {
+    const q = (Array.isArray(o.queues) ? o.queues : [])[0], name = q ? (typeof q === 'string' ? q : q.q) : '';
+    if (name) await c.cwd(name);
+    return true;
+  } catch (e) { if (typeof onTry === 'function' && isReply(e)) onTry(host, user, e); return false; }
+  finally { await c.quit(); }
+}
+/* الاحتياطيّ يُجرَّب قبل أن يُحتاج إليه: كلّ حسابٍ لا يقرأ الآن على العنوان الحاليّ، وكلّ عنوانٍ لا يُقرأ منه بالحساب الحاليّ */
+async function probeSpare(opts, mem) {
+  const o = opts || {}, m = mem || {}, now = typeof o.now === 'function' ? o.now : Date.now; if (!m.cur) return 0;
+  m.hs = m.hs || {}; m.as = m.as || {};
+  const onTry = (h, u, e) => {
+    const at = now(), code = e ? String(e.code || 'ECONN') : '', lost = !!e && !isReply(e);
+    if (h !== m.cur.host) m.hs[h] = { ok: !lost, at, code: lost ? code : '' };
+    if (u !== m.cur.user && !lost) m.as[u] = { ok: !e, at, code };
+  };
+  let n = 0;
+  for (const a of acctsOf(o)) if (a.user !== m.cur.user) { n++; await tryPair(o, m.cur.host, a.user, onTry); }
+  for (const h of hostsOf(o).map(hostKey)) if (h !== m.cur.host) { n++; await tryPair(o, h, m.cur.user, onTry); }
+  return n;
 }
 
 /* ═══ 1.9.23 (v1793) — «اكتشف النشرات»: المجلّدات تحت SHOW، ورن داون كلّ مجلّد، ورأسه ═══
@@ -472,6 +593,7 @@ async function discover(opts) {
     let top;
     try { top = parseList(await c.list(), t0); } catch (e) { return fail(dataErr(e) ? 'pasv' : 'server', e); }
     out.folders = top.subQueues.length;
+    if (o.light) { out.ok = true; out.ms = Date.now() - t0; return out; }   /* 1.9.32 (v2255) — الفحص يكفيه أن يُفتح المجلّد وقناة البيانات */
     for (const fd of top.subQueues.slice(0, maxF)) {
       if (Date.now() - t0 > budgetMs) { out.cut = true; break; }
       const sh = { folder: fd, time: parseShowTime(fd), queue: '', rundown: '', alts: [], skipped: [], n: 0, header: null, error: '' };
@@ -513,20 +635,61 @@ async function discover(opts) {
 }
 
 module.exports = { connect, parseList, parseNsml, pollOnce, camel, unesc, stripTags, parseHost, LIMITS: { CONNECT_MS, CMD_MS, MAX_STORIES, MAX_BYTES } };
-/* 1.9.24 (v1800) — «فحصٌ شامل»: خطوات الاتّصال كلّها (discover: العنوان · الدخول · المجلّد · قناة البيانات) ثمّ قراءة كلّ طابورٍ محفوظ
-   (pollOnce) — لكلّ نشرة: قُرئت أم لا، عدد قصصها، ومن رأسها اسمها ومنتجها وهل فيها قصّة عناوين. قراءةٌ وحدها. */
+/* 1.9.24 (v1800) — «افحص كلّ شيء»: كلّ خطوةٍ وحدها ثمّ قراءة كلّ نشرةٍ محفوظة — قراءةٌ وحدها.
+   1.9.32 (v2255) — محمد: «هو وعم يفحص خليني شوف شو عم يفحص». onStep يقول الخطوة قبل أن تبدأ وبعد أن تنتهي:
+     { k: 'server', st: 'run' | 'ok' | 'bad', i, n, host, code }   كلّ عنوانٍ وحده
+     { k: 'account', st, i, n, user, code }                        كلّ حسابٍ وحده (على أوّل عنوانٍ يجيب)
+     { k: 'folder', st, root, code }                                المجلّد الرئيسيّ وقناة البيانات
+     { k: 'queue', st, i, n, queue, bulletin, count, error }       كلّ نشرة
+   النتيجة: كما كانت (step · error · folders · queues) ومعها hosts وaccts بحال كلّ واحد. */
 async function fullCheck(opts) {
-  const o = opts || {};
-  const d = await discover(o);
-  const out = { at: d.at, ok: false, step: d.step, code: d.code, error: d.error, host: d.host, root: d.root, folders: d.folders, rundowns: (d.shows || []).filter((x) => x.queue).length, queues: [] };
-  if (!d.ok) return out;
+  const o = opts || {}, hosts = hostsOf(o).map(hostKey), accts = acctsOf(o);
+  const say = (x) => { if (typeof o.onStep === 'function') { try { o.onStep(x); } catch (e) {} } };
+  const out = { at: Date.now(), ok: false, step: '', code: '', error: '', host: '', root: String(o.root || 'SHOW').trim().toUpperCase(), folders: 0, hosts: [], accts: [], queues: [] };
+  const fail = (step, e) => { out.step = step; out.code = String((e && e.code) || ''); out.error = String((e && e.message) || e || '').slice(0, 200); return out; };
+  if (!hosts.length) return fail('net', err('EHOSTS', 'no hosts'));
+  /* ① العناوين: كلّها، بالحساب الأوّل — الردّ وحده يكفي ليُقال «يجيب»، وما قاله عن الحساب يُحفظ فلا يُجرَّب مرّتين */
+  let at = '', firstErr = null; const seen = {};
+  for (let i = 0; i < hosts.length; i++) {
+    say({ k: 'server', st: 'run', i: i + 1, n: hosts.length, host: hosts[i] });
+    let e = null;
+    try { const c = await connect(Object.assign({}, o, { hosts: [hosts[i]], accts: [accts[0]] })); await c.quit(); } catch (x) { e = x; }
+    const ok = !e || isReply(e), r = { host: hosts[i], ok, code: ok ? '' : String(e.code || '') };
+    if (ok && !at) { at = hosts[i]; seen[accts[0].user] = e; }
+    if (!ok && !firstErr) firstErr = e;
+    out.hosts.push(r); say(Object.assign({ k: 'server', st: ok ? 'ok' : 'bad', i: i + 1, n: hosts.length }, r));
+  }
+  if (!at) return fail('net', firstErr);
+  out.host = at;
+  /* ② الحسابات */
+  let who = null, away = null;
+  for (let i = 0; i < accts.length; i++) {
+    const a = accts[i]; say({ k: 'account', st: 'run', i: i + 1, n: accts.length, user: a.user });
+    let e = null;
+    if (a.user in seen) e = seen[a.user];
+    else { try { const c = await connect(Object.assign({}, o, { hosts: [at], accts: [a] })); await c.quit(); } catch (x) { e = x; } }
+    const r = { user: a.user, ok: !e, code: e ? String(e.code || '') : '' };
+    if (!e && !who) who = a; if (e && !away) away = e;
+    out.accts.push(r); say(Object.assign({ k: 'account', st: e ? 'bad' : 'ok', i: i + 1, n: accts.length }, r));
+  }
+  if (!who) return fail(AWAY.test(String(away.code || '')) ? 'login' : isReply(away) ? 'server' : 'net', away);
+  /* ③ المجلّد الرئيسيّ وقناة البيانات */
+  const use = { hosts: [at], accts: [who], prefer: null };
+  say({ k: 'folder', st: 'run', root: out.root });
+  const d = await discover(Object.assign({}, o, use, { light: true }));
+  out.folders = d.folders;
+  say({ k: 'folder', st: d.ok ? 'ok' : 'bad', root: out.root, code: d.code });
+  /* ④ النشرات — والمجلّد الرئيسيّ لازمٌ للاكتشاف وحده: محطّةٌ كتبت مجلّداتها باليد تُفحص نشراتها ولو كان اسمه غير SHOW */
   const qs = Array.isArray(o.queues) ? o.queues : [];
+  if (!d.ok && !(d.step === 'root' && qs.length)) { out.step = d.step; out.code = d.code; out.error = d.error; return out; }
   if (!qs.length) { out.ok = true; out.noQueues = true; return out; }
-  const snap = await pollOnce(Object.assign({}, o, { queues: qs, withBody: false }));
-  out.queues = (snap.results || []).map((r) => {
-    const h = r.header || {};
-    return { queue: r.queue, bulletin: r.bulletin, ok: !!r.ok, n: r.n || 0, skipped: r.skipped || 0, error: String(r.error || '').slice(0, 160), name: String(h.name || '').slice(0, 80), producer: String(h.producer || '').slice(0, 80), headlines: !!h.headlines };
-  });
+  const info = (r) => { const h = r.header || {}; return { queue: r.queue, bulletin: r.bulletin, ok: !!r.ok, n: r.n || 0, skipped: r.skipped || 0, error: String(r.error || '').slice(0, 160), name: String(h.name || '').slice(0, 80), producer: String(h.producer || '').slice(0, 80), headlines: !!h.headlines }; };
+  let i = 0;
+  const snap = await pollOnce(Object.assign({}, o, use, { queues: qs, withBody: !!o.withBody, onQueue: (now, done) => {
+    if (done) { const x = info(done); say({ k: 'queue', st: x.ok ? 'ok' : 'bad', i, n: qs.length, queue: x.queue, bulletin: x.bulletin, count: x.n, error: x.error }); }
+    if (now) { i++; say({ k: 'queue', st: 'run', i, n: qs.length, queue: now.q, bulletin: now.bulletin }); }
+  } }));
+  out.queues = (snap.results || []).map(info);
   if (!snap.ok && !out.queues.length) { out.step = 'net'; out.error = String(snap.error || '').slice(0, 200); return out; }
   out.enc = snap.enc || 'utf8';   /* 1.9.25 (v1878) */
   out.ok = out.queues.every((q) => q.ok);
@@ -535,3 +698,4 @@ async function fullCheck(opts) {
 Object.assign(module.exports, { discover, parseShowTime, parseClock, pickRundown, headerOf });   /* 1.9.23 (v1793) */
 Object.assign(module.exports, { fullCheck });   /* 1.9.24 (v1800) */
 Object.assign(module.exports, { decodeText, isUtf8, CP1256 });   /* 1.9.25 (v1878) — Windows-1256 */
+Object.assign(module.exports, { pollBest, probeSpare });   /* 1.9.32 (v2255) */

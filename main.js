@@ -1589,8 +1589,315 @@ let idleLocked = false, idleL = false, idleP = false;   /* مقفلة أو نا�
 ipcMain.handle('tf-idle', (ev) => { if (!fromApp(ev)) return null; let s = null; try { s = powerMonitor.getSystemIdleTime(); } catch (e) {} return { s: Number.isFinite(s) ? Math.max(0, Math.round(s)) : null, locked: idleLocked }; });
 function idleSend() { const v = idleL || idleP; if (idleLocked === v) return; idleLocked = v; try { if (win && !win.isDestroyed()) win.webContents.send('tf-idle', { locked: v, at: Date.now() }); } catch (e) {} }
 function idleWatch() { try { powerMonitor.on('lock-screen', () => { idleL = true; idleSend(); }); powerMonitor.on('unlock-screen', () => { idleL = false; idleSend(); }); powerMonitor.on('suspend', () => { idleP = true; idleSend(); }); powerMonitor.on('resume', () => { idleP = false; idleSend(); }); } catch (e) {} }
+/* ═══ 1.9.32 (v2251) — كمبيوتر المحطّة ينشئ مجلّد كلّ طلب على الشبكة: test هل المجلّد الرئيسيّ مفتوحٌ ويُكتب فيه · mk مجلّد طلبٍ واحد بأقسامه · hold يبقى يعمل والنافذة مخفيّة.
+   المجلّد الرئيسيّ يجب أن يكون موجوداً (لا يُنشأ أبداً: كتابته غلطاً لا تترك مجلّداً غريباً)، والاسم تحته بشكلٍ واحد لا غيره (tf_fold_new في SETUP_v2251.sql).
+   لا يُمحى ملفٌّ ولا يُنقل ولا يُعاد اسمه — إلّا ملفّ التجربة الذي كتبته test بنفسها. */
+const ST_REL = /^(?:PROGRAMS[\\/])?[A-Za-z0-9][A-Za-z0-9-]{0,47}[\\/]\d{6}_[a-z0-9-]{1,24}_[A-Z0-9]{3,4}$/;
+const ST_SUB = ['GFX', 'MONTAGE', 'MATERIAL'];
+const stRoot = (v) => { v = String(v || '').trim().replace(/(.)[\\/]+$/, '$1'); return PATH_OK.test(v) && !/(^|[\\/])\.{1,2}([\\/]|$)/.test(v) ? v : ''; };
+let stBlock = -1;
+async function stTest(root) {
+  const X = PX(root), out = { ok: false, open: false, write: false, latin: /^[\x20-\x7e]+$/.test(root) }, f = X.join(root, '.takeflow-test-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) + '.txt');
+  try { out.open = (await within(fs.promises.stat(root), 8000)).isDirectory(); } catch (e) { out.error = errOf(e); return out; }
+  if (!out.open) { out.error = 'not_dir'; return out; }
+  try { await within(fs.promises.writeFile(f, 'TakeFlow', { flag: 'wx' }), 8000); out.write = String(await within(fs.promises.readFile(f), 8000)) === 'TakeFlow'; } catch (e) { out.error = errOf(e); }
+  try { await within(fs.promises.unlink(f), 8000); } catch (e) {}
+  out.ok = out.open && out.write;
+  return out;
+}
+async function stMake(root, rel) {
+  const X = PX(root), dir = X.join(root, ...rel.split(/[\\/]/));
+  try { if (!(await within(fs.promises.stat(root), 8000)).isDirectory()) return { ok: false, error: 'not_dir' }; } catch (e) { return { ok: false, error: errOf(e) }; }
+  try {
+    for (const d of [X.join(X.dirname(dir), 'GENERAL')].concat(ST_SUB.map((k) => X.join(dir, k)))) await within(fs.promises.mkdir(d, { recursive: true }), 8000);
+    return { ok: true, path: dir };
+  } catch (e) { return { ok: false, error: errOf(e) }; }
+}
+/* v2252 — قراءة الملفّات: scan ماذا في GFX كلّ طلب (والصور المرقّمة ملفٌّ واحد) · check يقرأ الملفّ من أوّله إلى آخره قبل أن تُسلَّم الفقرة.
+   الحجم وحده لا يكفي، ولا المدّة المكتوبة في أوّل الملفّ: mp4 مقطوعٌ يقول مدّته كاملة. لذلك تُفكّ كلّ لقطة، وأيّ خطأٍ أو نقصٍ يعني «لم يكتمل».
+   قراءةٌ فقط: لا يُكتب هنا حرف، ولا يُمحى ملفٌّ ولا يُنقل ولا يُعاد اسمه. */
+const ST_VID = /\.(mp4|mov|mxf|avi)$/i, ST_IMG = /\.(png|jpe?g|tiff?|tga|exr)$/i, ST_SEQ = /^(.*?)(\d{3,8})(\.[A-Za-z]{3,4})$/;
+const ST_FF_OK = /non[- ]?monoton|invalid dts|dts .*out of order|Could not find codec parameters|deprecated|Unsupported codec with id/i;   /* كلامٌ عن الختم الزمنيّ أو مسارٍ لا يُعرض، لا عن صورةٍ ناقصة */
+const stSig = (n, size, t) => (n > 1 ? n + ':' : '') + size + ':' + Math.round(t / 1000);
+async function stPool(list, n, fn) { const out = new Array(list.length); let i = 0; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) { const k = i++; out[k] = await fn(list[k], k); } })); return out; }
+async function stStat(f) { try { const s = await within(fs.promises.stat(f), 8000); return s.isFile() ? s : null; } catch (e) { return null; } }
+/* الصور المرقّمة: خمس خاناتٍ فما فوق، أو أكثر من واحدة بالاسم نفسه ← «الاسم####.png»، وعددها وما ينقص منها */
+function stGroup(names) {
+  const G = new Map(), out = [];
+  for (const n of names) {
+    if (/^[.~]/.test(n) || !(ST_VID.test(n) || ST_IMG.test(n))) continue;
+    const m = ST_IMG.test(n) && ST_SEQ.exec(n); if (!m) { out.push({ n, L: [n] }); continue; }
+    const k = m[1] + '#'.repeat(m[2].length) + m[3]; if (!G.has(k)) G.set(k, []); G.get(k).push([Number(m[2]), n]);
+  }
+  for (const [k, L] of G) {
+    if (L.length < 2 && k.replace(/[^#]/g, '').length < 5) { out.push({ n: L[0][1], L: [L[0][1]] }); continue; }
+    L.sort((a, b) => a[0] - b[0]); const miss = [], last = L[L.length - 1][0]; let no = 0;
+    for (let i = 1; i < L.length; i++) { const gap = L[i][0] - L[i - 1][0] - 1; no += gap; for (let x = L[i - 1][0] + 1; x < L[i][0] && miss.length < 12; x++) miss.push(x); }
+    out.push({ n: k, L: L.map((x) => x[1]), c: L.length, a: L[0][0], b: last, miss, no });
+  }
+  return out;
+}
+/* مجلّد طلبٍ واحد: GFX وما تحته مباشرةً (After Effects يضع الصور المرقّمة في مجلّدٍ لها) */
+async function stList(root, rel, full) {
+  const X = PX(root), dir = X.join(root, ...rel.split(/[\\/]/), 'GFX'), rd = (d) => within(fs.promises.readdir(d, { withFileTypes: true }), 8000);
+  const top = await rd(dir), parts = [['', top]];
+  for (const s of top.filter((e) => e.isDirectory() && !/^[.~]/.test(e.name)).slice(0, 12)) { try { parts.push([s.name, await rd(X.join(dir, s.name))]); } catch (e) {} }
+  const all = []; for (const [sub, L] of parts) for (const g of stGroup(L.filter((e) => e.isFile()).map((e) => e.name))) all.push(Object.assign(g, { sub, n: (sub ? sub + '/' : '') + g.n }));
+  return (await stPool(all.slice(0, 80), 6, async (g) => {
+    /* آلاف الصور لا تُسأل كلّها كلّ ثوانٍ: عيّنةٌ موزّعة وآخر ثلاث. وقبل القول إنّها اكتملت تُسأل كلّها (full) */
+    const step = full || g.L.length <= 40 ? 1 : Math.ceil(g.L.length / 32), P = g.L.filter((x, i) => i % step === 0 || i >= g.L.length - 3), S = (await stPool(P, 8, (x) => stStat(X.join(dir, g.sub, x)))).filter(Boolean);
+    if (!S.length) return null;
+    const T = S.map((s) => s.mtimeMs), hi = Math.max(...T), o = { n: g.n, s: S.reduce((t, s) => t + s.size, 0), z: S.some((s) => !s.size), f: g.L[0] };
+    o.sg = stSig(g.L.length, o.s, hi); if (g.c > 1) Object.assign(o, { c: g.c, a: g.a, b: g.b, miss: g.miss, no: g.no, iv: Math.round((hi - Math.min(...T)) / 1000 / (g.c - 1)) });
+    return full ? Object.assign(o, { L: g.L, dir: X.join(dir, g.sub) }) : o;
+  })).filter(Boolean);
+}
+/* EXR: ffmpeg يقبل المقطوع بلا كلمة. جدول أماكن الأسطر في أوّله يقول أين ينتهي آخرها */
+async function stExr(f) {
+  const h = await fs.promises.open(f, 'r');
+  try {
+    const size = (await h.stat()).size, B = Buffer.alloc(Math.min(size, 262144)); await h.read(B, 0, B.length, 0);
+    if (B.length < 16 || B.readUInt32LE(0) !== 20000630) return false; if (B.readUInt32LE(4) & 0x1a00) return null;   /* بلاطاتٌ أو أجزاء: لا نحكم */
+    let p = 8; const str = () => { const q = p; while (p < B.length && B[p]) p++; return B.toString('latin1', q, p++); };
+    while (p < B.length && B[p]) { str(); str(); p += 4 + B.readInt32LE(p); }
+    const t = p + 1, first = Number(B.readBigUInt64LE(t)), n = (first - t) / 8; if (!(n >= 1) || n % 1 || first > B.length) return first > size ? false : null;
+    let last = 0; for (let i = 0; i < n; i++) { const o = Number(B.readBigUInt64LE(t + i * 8)); if (!o) return false; if (o > last) last = o; }
+    if (last + 8 > size) return false; const C = Buffer.alloc(8); await h.read(C, 0, 8, last); const z = C.readInt32LE(4); return z > 0 && last + 8 + z <= size;
+  } catch (e) { return false; } finally { await h.close(); }
+}
+/* فكّ الملفّ كلّه بلا كتابة شيء ← { code, errs, dur, t, fr, w, h, fps }. دقيقةٌ بلا تقدّم تعني أنّ الشبكة توقّفت */
+function stDecode(args) {
+  return new Promise((done) => {
+    const o = { code: -1, errs: 0, dur: 0, t: 0, fr: 0, w: 0, h: 0, fps: 0, e: '' }; let ff, tm, buf = '', over = false;
+    const end = (x) => { if (over) return; over = true; clearTimeout(tm); done(Object.assign(o, x)); }, live = () => { clearTimeout(tm); tm = setTimeout(() => { try { ff.kill('SIGKILL'); } catch (e) {} end({ e: 'slow' }); }, 60000); };
+    try { ff = spawn(ffmpegPath(), ['-hide_banner', '-nostdin', '-nostats', '-loglevel', 'level+info', '-threads', '2'].concat(args, ['-f', 'null', '-progress', 'pipe:1', '-']), { windowsHide: true }); } catch (e) { return end({ e: 'no_tool' }); }
+    try { require('os').setPriority(ff.pid, require('os').constants.priority.PRIORITY_BELOW_NORMAL); } catch (e) {}
+    ff.on('error', (e) => end({ e: e && e.code === 'ENOENT' ? 'no_tool' : 'tool' })); live();
+    ff.stdout.on('data', (b) => { live(); const s = String(b), t = s.match(/out_time=(\d+:\d+:[\d.]+)/g), f = s.match(/frame=\s*(\d+)/g); if (t) o.t = Math.max(o.t, secs(t[t.length - 1])); if (f) o.fr = Math.max(o.fr, Number(f[f.length - 1].replace(/\D/g, ''))); });
+    ff.stderr.on('data', (b) => {
+      live(); const L = (buf + b).split(/\r?\n/); buf = L.pop().slice(-2000);
+      for (const l of L) {
+        if (/\[(error|fatal|panic)\]/.test(l) && !ST_FF_OK.test(l)) { if (++o.errs >= 40) try { ff.kill('SIGKILL'); } catch (e) {} continue; }
+        if (!o.dur) o.dur = secs((/^\[info\]\s+Duration: ([\d:.]+)/.exec(l) || [])[1]);
+        const v = !o.w && /Stream #0:.*Video:.*?, (\d{2,5})x(\d{2,5})/.exec(l); if (v) { o.w = +v[1]; o.h = +v[2]; o.fps = Number((/, ([\d.]+) fps/.exec(l) || [])[1]) || 0; }
+      }
+    });
+    ff.on('close', (code) => end({ code: code == null ? -1 : code }));
+  });
+}
+/* هل أداة قراءة الفيديو على هذا الجهاز؟ «نعم» تُحفظ، و«لا» يُسأل عنها من جديد (قد تُركَّب) */
+let stToolOk = false;
+const stTool = () => new Promise((done) => {
+  if (stToolOk) return done(true); let p, end = (v) => { stToolOk = v; done(v); };
+  try { p = spawn(ffmpegPath(), ['-hide_banner', '-version'], { windowsHide: true, stdio: 'ignore', timeout: 8000 }); } catch (e) { return end(false); }
+  p.on('error', () => end(false)); p.on('close', (c) => end(c === 0));
+});
+let stChecking = false;
+async function stCheck(root, rel, n, sg) {
+  const one = async () => (await stList(root, rel, true)).find((x) => x.n === n); let g; try { g = await one(); } catch (e) { return { ok: false, error: errOf(e) }; }
+  if (!g) return { ok: true, good: false, e: 'gone' }; if (g.sg !== sg && !g.c) return { ok: true, good: false, e: 'busy', sg: g.sg }; if (g.z) return { ok: true, good: false, e: 'empty', sg: g.sg };
+  const X = PX(root), F = g.L.map((x) => X.join(g.dir, x)), last = F[F.length - 1];
+  try { await (await within(fs.promises.open(last, 'r+'), 8000)).close(); } catch (e) { if (e && (e.code === 'EBUSY' || e.code === 'ETIMEOUT')) return { ok: true, good: false, e: 'busy', sg: g.sg }; }   /* ويندوز: برنامجٌ ما زال يكتب فيه */
+  const out = { ok: true, good: false, sg: g.sg, c: g.c || 1 }, img = ST_IMG.test(g.L[0]); let r = null;
+  if (g.no) Object.assign(out, { miss: g.miss, no: g.no });
+  if (/\.exr$/i.test(last)) for (const f of F) { const k = await stExr(f); if (!k) return Object.assign(out, { e: k === null ? 'no_tool' : 'cut' }); }
+  if (g.c > 1) {   /* مجموعةٌ فيها نقص: تُفكّ كلّ قطعةٍ متّصلة وحدها */
+    const num = (x) => Number(ST_SEQ.exec(x)[2]), pad = ST_SEQ.exec(g.L[0])[2].length, runs = []; g.L.forEach((x, i) => { if (!i || num(x) !== num(g.L[i - 1]) + 1) runs.push([num(x), 0]); runs[runs.length - 1][1]++; });
+    if (runs.length > 12) return Object.assign(out, { good: true });   /* أرقامٌ متفرّقة: النقص يُقال كما هو */
+    const m = ST_SEQ.exec(g.L[0]), pct = (v) => v.replace(/%/g, '%%'), pat = X.join(pct(g.dir), pct(m[1]) + '%0' + pad + 'd' + m[3]);
+    for (const [a, c] of runs) { r = await stDecode(['-f', 'image2', '-start_number', String(a), '-i', pat, '-map', '0:v:0']); if (r.e || r.code || r.errs || r.fr < c) break; }
+  } else r = await stDecode(['-i', F[0], '-map', '0:v:0', '-map', '0:a?']);
+  if (r.e === 'no_tool' || r.e === 'tool') return Object.assign(out, { e: 'no_tool' }); if (r.e) return Object.assign(out, { e: 'busy' });
+  const whole = !r.code && !r.errs && r.fr > 0 && (img || !r.dur || r.t >= r.dur - Math.max(0.2, Math.min(0.6, r.dur * 0.05)));
+  let z; try { z = await one(); } catch (e) { return { ok: false, error: errOf(e) }; } if (!z || z.sg !== g.sg) return Object.assign(out, { e: z ? 'busy' : 'gone', sg: z ? z.sg : '' });   /* تغيّر وهو يُقرأ */
+  return Object.assign(out, whole ? { good: true, w: r.w, h: r.h } : { e: 'cut' }, !img ? { d: Math.round((r.dur || r.t) * 10) / 10 } : {});
+}
+ipcMain.handle('tf-station', async (ev, o) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  const op = String((o && o.op) || '');
+  if (op === 'hold') {   /* ويندوز يُبطئ النافذة المخفيّة ويُنيم الجهاز: كمبيوتر المحطّة لا */
+    const on = o.on === true;
+    try { if (win && !win.isDestroyed()) win.webContents.setBackgroundThrottling(!on); } catch (e) {}
+    try { if (on && stBlock < 0) stBlock = powerSaveBlocker.start('prevent-app-suspension'); else if (!on && stBlock >= 0) { powerSaveBlocker.stop(stBlock); stBlock = -1; } } catch (e) {}
+    return { ok: true, on };
+  }
+  const root = stRoot(o && o.root); if (!root) return { ok: false, error: 'bad_path' };
+  if (op === 'test') { const [r, tool] = await Promise.all([stTest(root), stTool()]); return Object.assign(r, { tool }); }
+  if (op === 'mk') { const rel = String(o.rel || ''); return ST_REL.test(rel) ? stMake(root, rel) : { ok: false, error: 'bad_name' }; }
+  if (op === 'scan') {
+    const L = (Array.isArray(o.dirs) ? o.dirs : []).map(String).filter((x) => ST_REL.test(x)).slice(0, 60);
+    return { ok: true, dirs: await stPool(L, 4, async (rel) => {
+      const r = { rel, ok: true }; try { r.files = await stList(root, rel); } catch (e) { return { rel, ok: false, error: errOf(e) }; }
+      if (o.mat === true) { try { r.mat = await matList(root, rel); } catch (e) {} }   /* v2253 — تعذّر قراءته: لا يُقال «فارغ» */
+      return r;
+    }) };
+  }
+  if (op === 'check') {   /* ملفٌّ واحد في كلّ مرّة: القراءة ثقيلةٌ على الشبكة */
+    const rel = String(o.rel || ''), n = String(o.n || ''); if (!ST_REL.test(rel) || !n || n.length > 260) return { ok: false, error: 'bad_name' };
+    if (stChecking) return { ok: false, error: 'busy' }; stChecking = true;
+    try { return await stCheck(root, rel, n, String(o.sg || '')); } catch (e) { return { ok: false, error: errOf(e) }; } finally { stChecking = false; }
+  }
+  return { ok: false, error: 'bad_op' };
+});
+/* ═══ 1.9.32 (v2253) — مواد الطلب: ملفّات المحرّر تُنسخ من جهازه إلى MATERIAL في مجلّد الطلب باسمٍ مرتّب، والأصل يبقى مكانه ═══
+   · add ملفٌّ سحبه إلى الصفحة أو اختاره: المسار يأتي من preload (webUtils) لا من الصفحة، والصفحة تأخذ رمزاً لا مساراً · gen ما في مجلّد «مواد عامة» · put تنسخ ما اختير · state ما ينتظر وما انتهى · ack «كتبتُه» · drop لا تنسخه
+   · النسخ إلى ملفٍّ مؤقّت ثمّ يأخذ اسمه حين يكتمل ويساوي حجمه حجم الأصل: لا يرى أحدٌ نصف ملفّ. والاسم يُحجز أوّلاً فلا يكتب فوق ملفٍّ موجود.
+   · ما لم ينتهِ يُحفظ على هذا الجهاز ويُكمل حين يُفتح التطبيق. لا يُمحى هنا إلّا ما كتبته هذه الدوالّ نفسها ولم يكتمل. */
+const MAT_KIND = { video: ['mp4', 'mov', 'mxf', 'avi', 'm4v', 'mkv', 'webm', 'mts', 'm2ts', 'mpg', 'mpeg', 'wmv', '3gp', 'dv'], audio: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'aif', 'aiff', 'flac', 'wma'],
+  image: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'tif', 'tiff', 'bmp', 'psd', 'ai', 'eps', 'svg', 'tga'], doc: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'ppt', 'pptx', 'txt', 'rtf', 'srt'] };
+const matKind = (n) => Object.keys(MAT_KIND).find((k) => MAT_KIND[k].includes(extOf(n))) || '';
+const MAT_OWN = /^(?:PROGRAMS[\\/])?[A-Za-z0-9][A-Za-z0-9-]{0,47}$/, MAT_ID = /^[a-z0-9]{4,20}$/, MAT_REQ = /^[0-9a-fA-F-]{8,40}$/, MAT_TMP = /^\.tf-[a-z0-9]{4,20}\.part$/;
+const MAT_SRC = new Map(), matD = new Map(), MAT_FILE = () => path.join(app.getPath('userData'), 'mat-queue.json');
+const MAT_BOOT = require('crypto').randomBytes(6).toString('hex'); let matQ = null, matBusy = false;
+const matLoad = () => { if (!matQ) { try { matQ = JSON.parse(fs.readFileSync(MAT_FILE(), 'utf8')).filter((x) => x && MAT_ID.test(x.id) && ST_REL.test(x.rel) && stRoot(x.root) && PATH_OK.test(x.src)); } catch (e) { matQ = []; } } return matQ; };
+const matSave = () => { try { fs.writeFileSync(MAT_FILE(), JSON.stringify(matQ)); } catch (e) {} };
+const matSend = (o) => { try { if (win && !win.isDestroyed()) win.webContents.send('tf-mat', o); } catch (e) {} };
+const matSay = (x) => ({ id: x.id, req: x.req, st: x.st, pct: x.pct || 0, f: x.f || '', z: x.z || 0, d: x.d || 0, e: x.e || '' });
+function matTok(p, s) {
+  const now = Date.now(); for (const [k, v] of MAT_SRC) if (v.exp < now) MAT_SRC.delete(k);
+  const t = require('crypto').randomBytes(12).toString('hex'); MAT_SRC.set(t, { p, exp: now + 12 * 3600e3 }); while (MAT_SRC.size > 2000) MAT_SRC.delete(MAT_SRC.keys().next().value);
+  return { t, n: PX(p).basename(p), k: matKind(p), z: s.size, at: s.mtimeMs };
+}
+/* ملفٌّ أو مجلّد (بطاقة كاميرا): ما فيه مباشرةً، ثمّ ما تحته */
+async function matPick(p) {
+  const st = await within(fs.promises.stat(p), 8000); if (st.isFile()) return !matKind(p) ? { files: [], skip: 1, why: 'type' } : !st.size ? { files: [], skip: 1, why: 'empty' } : { files: [matTok(p, st)], skip: 0 };
+  const out = []; let skip = 0;
+  const walk = async (d, deep) => { for (const e of await within(fs.promises.readdir(d, { withFileTypes: true }), 8000)) { if (/^[.~]/.test(e.name)) continue; const f = PX(d).join(d, e.name);
+    if (e.isDirectory()) { if (deep < 3) await walk(f, deep + 1); } else if (/^(video|audio|image)$/.test(matKind(e.name))) { if (out.length >= 40) { skip++; continue; } const s = await stStat(f); if (s && s.size) out.push(matTok(f, s)); } } };
+  await walk(p, 0); return { files: out, skip, why: skip ? 'many' : out.length ? '' : 'none' };
+}
+/* المدّة، من أوّل الملفّ. الأداة غير موجودة أو نوعٌ لا يُقرأ؟ بلا مدّة */
+async function matDur(f, key) {
+  if (matD.has(key)) return matD.get(key); const r = await stDecode(['-i', f, '-map', '0:v:0?', '-map', '0:a:0?', '-t', '0.1']); if (r.e === 'no_tool') return 0;
+  const d = Math.round((r.dur || 0) * 10) / 10; matD.set(key, d); while (matD.size > 3000) matD.delete(matD.keys().next().value); return d;
+}
+/* ما في MATERIAL الآن (وما تحته مباشرةً): ما سكن وحده. مدّتان جديدتان في كلّ مرّة، فلا تنتظر المجلّدات الأخرى */
+async function matList(root, rel) {
+  const X = PX(root), dir = X.join(root, ...rel.split(/[\\/]/), 'MATERIAL'), rd = (d) => within(fs.promises.readdir(d, { withFileTypes: true }), 8000), top = await rd(dir), names = [];
+  for (const e of top) { if (/^[.~]/.test(e.name)) continue; if (e.isFile()) names.push(e.name); else if (e.isDirectory()) { try { for (const y of await rd(X.join(dir, e.name))) if (y.isFile() && !/^[.~]/.test(y.name)) names.push(e.name + '/' + y.name); } catch (er) {} } }
+  let left = 2; const out = [];
+  for (const n of names.filter(matKind).sort().slice(0, 200)) {
+    const f = X.join(dir, ...n.split('/')), s = await stStat(f); if (!s || !s.size || Date.now() - s.mtimeMs < 12000) continue;
+    const k = matKind(n), o = { f: n, z: s.size, k }, key = f + '|' + s.size + '|' + s.mtimeMs; if (/^(video|audio)$/.test(k) && (matD.has(key) || left-- > 0)) { const d = await matDur(f, key); if (d) o.d = d; }
+    out.push(o);
+  }
+  return out;
+}
+/* نسخةٌ واحدة ← '' أو سبب التعذّر */
+async function matCopy(x) {
+  const X = PX(x.root), dir = X.join(x.root, ...x.rel.split(/[\\/]/), 'MATERIAL'), part = X.join(dir, '.tf-' + x.id + '.part');
+  let st; try { st = await within(fs.promises.stat(x.src), 8000); } catch (e) { return e && e.code === 'ENOENT' ? 'src_gone' : 'src_off'; }
+  try { if (!(await within(fs.promises.stat(x.root), 8000)).isDirectory()) return 'off'; await within(fs.promises.mkdir(dir, { recursive: true }), 8000); } catch (e) { return e && (e.code === 'EACCES' || e.code === 'EPERM') ? 'denied' : 'off'; }
+  let done = 0, last = Date.now(), shown = 0; const ac = new AbortController(), tm = setInterval(() => { if (Date.now() - last > 60000) ac.abort(); }, 5000);
+  try {
+    await require('stream/promises').pipeline(fs.createReadStream(x.src, { highWaterMark: 4194304 }), async function* (src) { for await (const b of src) { done += b.length; last = Date.now(); if (last - shown > 400) { shown = last; x.pct = st.size ? Math.min(99, Math.floor(done / st.size * 100)) : 0; matSend(matSay(x)); } yield b; } }, fs.createWriteStream(part, { highWaterMark: 4194304 }), { signal: ac.signal });
+    if ((await within(fs.promises.stat(part), 8000)).size !== st.size) throw Object.assign(new Error('size'), { code: 'ESIZE' });
+    if (x.gone) throw Object.assign(new Error('drop'), { code: 'EDROP' });
+    const [, slug, code] = /^\d{6}_([a-z0-9-]+)_([A-Z0-9]+)$/.exec(x.rel.split(/[\\/]/).pop()), base = [slug, x.p, x.k].filter(Boolean).join('_') + '_', ext = '.' + extOf(x.src); let f = '';
+    for (let i = 1; i < 1000 && !f; i++) { const n = base + String(i).padStart(2, '0') + '_' + code + ext; try { await (await within(fs.promises.open(X.join(dir, n), 'wx'), 8000)).close(); f = n; } catch (e) { if (!e || e.code !== 'EEXIST') throw e; } }
+    try { await within(fs.promises.rename(part, X.join(dir, f)), 15000); } catch (e) { try { await fs.promises.unlink(X.join(dir, f)); } catch (er) {} throw e; }   /* الاسم الذي حجزناه فارغاً */
+    x.f = f; x.z = st.size; if (/^(video|audio)$/.test(matKind(x.src))) { try { x.d = await matDur(X.join(dir, f), X.join(dir, f) + '|' + st.size); } catch (e) {} }
+    return '';
+  } catch (e) {
+    try { await within(fs.promises.unlink(part), 8000); } catch (er) {}
+    return e && e.code === 'ENOSPC' ? 'no_space' : e && (e.code === 'EACCES' || e.code === 'EPERM') ? 'denied' : e && e.code === 'EDROP' ? 'drop' : e && e.code === 'ESIZE' ? 'busy' : 'off';
+  } finally { clearInterval(tm); }
+}
+/* واحدٌ بعد واحد. انقطعت الشبكة؟ يُعاد كلّ نصف دقيقة عشر مرّات، ثمّ يُقال */
+async function matRun() {
+  if (matBusy) return; matBusy = true;
+  try {
+    for (;;) {
+      const x = matLoad().find((q) => (q.st === 'q' || q.st === 'wait') && !(q.next > Date.now())); if (!x) break;
+      x.st = 'copy'; x.pct = 0; matSend(matSay(x)); const e = await matCopy(x);
+      if (e === 'drop') { matQ = matQ.filter((q) => q !== x); matSave(); continue; }
+      if (!e) Object.assign(x, { st: 'ok', pct: 100, e: '' }); else if (/^(off|src_off|busy)$/.test(e) && (x.no = (x.no || 0) + 1) < 10) Object.assign(x, { st: 'wait', e, next: Date.now() + 30000 }); else Object.assign(x, { st: 'bad', e });
+      matSave(); matSend(matSay(x));
+    }
+  } finally { matBusy = false; }
+  const w = matQ.filter((q) => q.st === 'wait'); if (w.length) setTimeout(matRun, Math.max(1000, Math.min(...w.map((q) => q.next)) - Date.now())).unref?.();
+}
+ipcMain.handle('tf-mat', async (ev, o) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  const op = String((o && o.op) || '');
+  if (op === 'add') { const p = String(o.path || ''); if (!PATH_OK.test(p)) return { ok: false, error: 'bad_path' }; try { return Object.assign({ ok: true }, await matPick(p)); } catch (e) { return { ok: false, error: errOf(e) }; } }
+  if (op === 'state') { const L = matLoad(); L.forEach((x) => { if (x.st === 'copy' && !matBusy) x.st = 'q'; }); setTimeout(matRun, 0); return { ok: true, boot: MAT_BOOT, list: L.map(matSay) }; }   /* boot: الرموز تموت مع التطبيق، فتعرف الصفحة أنّ ما عندها قديم */
+  if (op === 'ack') { const id = String(o.id || ''); matQ = matLoad().filter((x) => x.id !== id || !/^(ok|bad)$/.test(x.st)); matSave(); return { ok: true }; }
+  if (op === 'drop') { const id = String(o.id || ''); for (const x of matLoad()) if (x.id === id && x.st === 'copy') x.gone = true; matQ = matQ.filter((x) => x.id !== id || x.st === 'copy'); matSave(); return { ok: true }; }
+  if (op === 'again') { const id = String(o.id || ''), x = matLoad().find((q) => q.id === id && /^(bad|wait)$/.test(q.st)); if (!x) return { ok: false, error: 'gone' }; Object.assign(x, { st: 'q', no: 0, next: 0, e: '' }); matSave(); setTimeout(matRun, 0); return { ok: true }; }
+  const root = stRoot(o && o.root); if (!root) return { ok: false, error: 'bad_path' };
+  if (op === 'gen') {
+    const own = String(o.own || ''); if (!MAT_OWN.test(own)) return { ok: false, error: 'bad_name' }; const X = PX(root), dir = X.join(root, ...own.split(/[\\/]/), 'GENERAL');
+    try { const L = (await within(fs.promises.readdir(dir), 8000)).filter((n) => !/^[.~]/.test(n) && matKind(n)).slice(0, 400), S = (await stPool(L, 8, async (n) => { const s = await stStat(X.join(dir, n)); return s && s.size ? { n, s } : null; })).filter(Boolean).sort((a, b) => b.s.mtimeMs - a.s.mtimeMs);
+      return { ok: true, path: dir, files: S.slice(0, 40).map((x) => matTok(X.join(dir, x.n), x.s)), more: Math.max(0, S.length - 40) }; } catch (e) { return { ok: false, error: errOf(e) }; }
+  }
+  if (op === 'put') {
+    const rel = String(o.rel || ''), req = String(o.req || ''); if (!ST_REL.test(rel) || !MAT_REQ.test(req)) return { ok: false, error: 'bad_name' }; const Q = matLoad(), out = [];
+    for (const it of (Array.isArray(o.items) ? o.items : []).slice(0, 40)) {
+      const id = String((it && it.id) || ''), s = MAT_SRC.get(String((it && it.t) || '')); if (!MAT_ID.test(id) || Q.some((x) => x.id === id)) continue; if (!s) { out.push({ id, e: 'src_gone' }); continue; }
+      Q.push({ id, req, root, rel, src: s.p, p: /^P\d{2,3}$/.test(it.p) ? it.p : '', k: /^[A-Z]{2,6}$/.test(it.k) ? it.k : '', st: 'q', at: Date.now() }); out.push({ id });
+    }
+    matSave(); setTimeout(matRun, 0); return { ok: true, list: out };
+  }
+  return { ok: false, error: 'bad_op' };
+});
+/* ═══ 1.9.32 (v2254) — مجلّد البثّ: هل وصل ملفّ التقرير كاملاً؟ قراءةٌ فقط، فلا يُكتب في هذا المجلّد حرف ولا يُمحى منه شيء ولا يُعاد اسمه ═══
+   · names ما في المجلّد وما تحته (ثلاث درجات: كثيرٌ من الأنظمة يضع لكلّ يومٍ مجلّداً): كلّه أوّل مرّة، ثمّ ما زاد وما راح وحدهما.
+   · stat حجم أسماءٍ بعينها ووقتها · last أحدث ما وصل (زرّ «افحص») · chk هل الملفّ كامل: تُقرأ أوّل ثانيتين وآخر ثماني ثوانٍ لا الملفّ كلّه، فلا يثقل على جهاز البثّ وهو على الهواء.
+   mp4 مقطوعٌ يقول مدّته كاملة، ونسخٌ توقّف يترك حجمه كاملاً وآخره أصفاراً: كلاهما لا آخر له يُقرأ. */
+const AIR_EXT = /\.(mxf|mov|mp4|m4v|avi|mpe?g|m2[vtp]|mts|ts|gxf|lxf|dv|mkv|wmv)$/i, AIR_IX = /\.(mxf|mov|mp4|m4v|avi|mkv)$/i;   /* IX: مدّته مكتوبةٌ فيه، فيُعرف إن نقص آخره */
+const AIR = { root: '', gen: '', seen: new Set(), more: false, busy: false };
+async function airNames(root) {
+  const X = PX(root), out = []; let q = [['', 0]], more = false;
+  for (let k = 0; q.length && k < 80 && out.length < 20000; k++) {
+    const [sub, lv] = q.shift(); let L; try { L = await within(fs.promises.readdir(sub ? X.join(root, ...sub.split('/')) : root, { withFileTypes: true }), 15000); } catch (e) { if (!sub) throw e; continue; }
+    const at = (n) => (sub ? sub + '/' : '') + n; let D = [];
+    for (const e of L) { if (/^[.~$]/.test(e.name)) continue; if (e.isFile()) { if (AIR_EXT.test(e.name)) out.push(at(e.name)); } else if (e.isDirectory() && lv < 3) D.push(at(e.name)); }
+    if (D.length > 20) { more = true; const T = await stPool(D.slice(0, 400), 8, async (d) => { try { return (await within(fs.promises.stat(X.join(root, ...d.split('/'))), 8000)).mtimeMs; } catch (e) { return 0; } }); D = D.slice(0, 400).map((d, i) => [d, T[i]]).sort((a, b) => b[1] - a[1]).slice(0, 20).map((x) => x[0]); }   /* الأحدث وحدها */
+    q = q.concat(D.map((d) => [d, lv + 1]));
+  }
+  return { names: out.slice(0, 20000), more: more || q.length > 0 || out.length > 20000 };
+}
+async function airStat(root, n) { const s = await stStat(PX(root).join(root, ...n.split('/'))); return s ? { n, z: s.size, m: Math.round(Math.max(s.mtimeMs, s.birthtimeMs || 0) / 1000), sg: stSig(1, s.size, s.mtimeMs) } : null; }   /* m: متى صار هنا (النسخ يُبقي وقت الأصل، فيُؤخذ وقت إنشائه في المجلّد) */
+async function airCheck(root, n, sg) {
+  const f = PX(root).join(root, ...n.split('/')), a = await airStat(root, n), out = { ok: true, good: false, sg };
+  if (!a) return Object.assign(out, { e: 'gone' }); if (a.sg !== sg) return Object.assign(out, { e: 'busy' }); if (!a.z) return Object.assign(out, { e: 'empty' });
+  try { await (await within(fs.promises.open(f, 'r'), 8000)).close(); } catch (e) { return Object.assign(out, { e: e && (e.code === 'EACCES' || e.code === 'EPERM') ? 'denied' : 'busy' }); }
+  const map = ['-map', '0:v:0', '-map', '0:a:0?'], h = await stDecode(['-i', f].concat(map, ['-t', '2']));
+  if (h.e === 'no_tool' || h.e === 'tool') return Object.assign(out, { e: 'no_tool' }); if (h.e) return Object.assign(out, { e: 'busy' });
+  const d = h.dur ? { d: Math.round(h.dur * 10) / 10 } : {}; let e = h.code || !h.fr ? 'cut' : '';
+  if (!e && AIR_IX.test(n)) {
+    if (!h.dur) e = 'nodur';
+    else {
+      const want = h.dur > 12 ? 8 : h.dur, t = await stDecode((h.dur > 12 ? ['-sseof', '-8'] : []).concat(['-i', f], map)); if (t.e) return Object.assign(out, { e: 'busy' });
+      if (t.code || !(t.t >= want - 0.15 || (h.fps && t.fr >= want * h.fps - 3))) e = 'cut';
+    }
+  }
+  const b = await airStat(root, n); if (!b || b.sg !== sg) return Object.assign(out, { e: b ? 'busy' : 'gone' });   /* تغيّر وهو يُقرأ */
+  return Object.assign(out, d, e ? { e } : { good: true });
+}
+ipcMain.handle('tf-play', async (ev, o) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  const op = String((o && o.op) || ''), root = stRoot(o && o.root); if (!root) return { ok: false, error: 'bad_path' };
+  const mine = (n) => AIR.root === root && AIR.seen.has(n);   /* لا يُقرأ إلّا اسمٌ رأيناه في المجلّد نفسه */
+  try {
+    if (op === 'names' || op === 'last') {
+      const [R, tool] = await Promise.all([airNames(root), stTool()]), now = new Set(R.names), same = op === 'names' && AIR.root === root && !!AIR.gen && AIR.gen === String(o.gen || ''), was = AIR.seen;
+      Object.assign(AIR, { root, seen: now, more: R.more, gen: op === 'names' ? Date.now().toString(36) + Math.random().toString(36).slice(2, 6) : '' });
+      if (op === 'names') return Object.assign({ ok: true, gen: AIR.gen, n: now.size, more: R.more, tool, full: !same }, same ? { add: R.names.filter((n) => !was.has(n)), gone: [...was].filter((n) => !now.has(n)) } : { add: R.names, gone: [] });
+      const t0 = Date.now(), S = (await stPool(R.names.slice(-4000), 16, async (n) => (Date.now() - t0 > 10000 ? null : airStat(root, n)))).filter(Boolean).sort((a, b) => b.m - a.m);
+      return { ok: true, n: now.size, more: R.more, tool, last: S.slice(0, 8) };
+    }
+    if (op === 'stat') return { ok: true, files: (await stPool((Array.isArray(o.names) ? o.names : []).map(String).filter(mine).slice(0, 200), 8, (n) => airStat(root, n))).filter(Boolean) };
+    if (op === 'chk') {
+      const n = String(o.n || ''); if (!mine(n)) return { ok: true, good: false, e: 'gone' }; if (AIR.busy) return { ok: false, error: 'busy' }; AIR.busy = true;
+      try { return await airCheck(root, n, String(o.sg || '')); } finally { AIR.busy = false; }
+    }
+  } catch (e) { return { ok: false, error: e && e.code === 'ENOTDIR' ? 'not_dir' : errOf(e) }; }
+  return { ok: false, error: 'bad_op' };
+});
 ipcMain.handle('tf-desk-caps', (ev) => fromApp(ev)
-  ? { v: '1.9.31', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, pinGlass: true, idle: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
+  ? { v: '1.9.32', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, pinGlass: true, idle: true, station: true, mat: true, play: true, inews2: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
   : {});
 /* 1.9.1 (v715) — «أعد التسمية» من تقرير الاستلام: في المجلّد نفسه وحده داخل جذر المصدر · اسمٌ آمن بلا مسار ولا امتدادٍ آخر ·
    لا يكتب فوق ملفٍّ موجود. الوكيل يرى الاسم الجديد في دورته التالية فيستلمه بقاعدته. */
@@ -2359,11 +2666,14 @@ ipcMain.handle('tf-sys', async (ev) => {
 const inews = require('./inews.js');
 const INEWS = { cfg: null, pw: '', timer: null, running: false, polls: 0, lastAt: 0, lastOk: null, lastError: '', host: '', counts: [] };
 INEWS.cache = new Map(); INEWS.finding = false;   /* 1.9.23 (v1793) — cache: قصصٌ لم يتغيّر ملفّها · finding: اكتشافٌ يعمل */
-INEWS.demo = null;   /* 1.9.24 (v1800) — «جرّب بلا iNews»: { srv, host, real, realPw, wasOn } ما دامت التجربة تعمل */
+INEWS.demo = null;   /* 1.9.24 (v1800) — التدريب ما دام يعمل · 1.9.32 (v2255) — { srv, host, queues, timer, cache, busy }: بجانب الجسر الحقيقيّ لا مكانه */
+/* 1.9.32 (v2255) — more: الحسابات الاحتياطيّة [{ user, pw }] بعد الأوّل (user · INEWS.pw) · mem: ذاكرة pollBest (من يقرأ الآن وحال كلّ حسابٍ وعنوان) · spareAt: آخر تجربةٍ للاحتياطيّ */
+INEWS.more = []; INEWS.mem = {}; INEWS.spareAt = 0;
+const IN_SPARE_MS = 30 * 60000;
 const IN_HOST = /^[A-Za-z0-9.-]{1,120}(?::\d{1,5})?$/;
 const IN_Q = /^[A-Za-z0-9._-]{1,64}$/;
 const IN_MAT = /^[a-z0-9-]{1,40}$/;
-const IN_LIMITS = { hosts: 4, user: 64, password: 128, queues: 12, bulletin: 60, everyMin: 5000, everyMax: 60000 };
+const IN_LIMITS = { hosts: 4, accts: 4, user: 64, password: 128, queues: 12, bulletin: 60, everyMin: 5000, everyMax: 60000 };
 function inEnc(p) { try { if (p && credCan()) return safeStorage.encryptString(String(p)).toString('base64'); } catch (e) {} return ''; }
 function inDec(b64) { try { if (b64 && credCan()) return safeStorage.decryptString(Buffer.from(String(b64), 'base64')); } catch (e) {} return ''; }
 /* التحقّق من الإعداد كما يصل من الصفحة — يعيد { cfg } أو { error } برمزٍ تقوله الصفحة بلغة المستخدم */
@@ -2390,32 +2700,68 @@ function inValid(o, base) {
   const body = o.body === undefined ? !!base.body : o.body === true;   /* 1.9.23 (v1794) — «انقل نصّ القصص» من إعداد المحطّة */
   return { cfg: { hosts, user, queues, everyMs, matField, on, body } };
 }
+/* 1.9.32 (v2255) — لائحة الحسابات كما تصل من الصفحة: الأوّل هو الأساسيّ. كلمةٌ فارغة تُبقي المحفوظة للاسم نفسه، والاسم المكرّر يُترك.
+   بلا accts: كما كان — user وpassword يغيّران الأوّل وحده والاحتياطيّ يبقى */
+function inAccts(o, base) {
+  const saved = [{ user: (base && base.user) || '', pw: INEWS.pw }].concat(INEWS.more), okPw = (p) => p.length <= IN_LIMITS.password && !/[\r\n]/.test(p), okUser = (u) => u.length <= IN_LIMITS.user && !/[\r\n\s]/.test(u);
+  if (!Array.isArray(o.accts)) {
+    const p = o.password === undefined ? '' : String(o.password), user = String(o.user === undefined ? saved[0].user : (o.user || '')).trim();
+    if (!okPw(p)) return { error: 'bad_password' };
+    return { list: [{ user, pw: p || INEWS.pw }].concat(INEWS.more.filter((x) => x.user !== user)) };
+  }
+  if (o.accts.length > IN_LIMITS.accts) return { error: 'bad_accts' };
+  const list = [];
+  for (const a of o.accts) {
+    const user = String((a && a.user) || '').trim(), p = String((a && a.password) || '');
+    if (!user) continue;
+    if (!okUser(user)) return { error: 'bad_user' };
+    if (!okPw(p)) return { error: 'bad_password' };
+    if (list.some((x) => x.user === user)) continue;
+    const old = saved.find((x) => x.user === user);
+    list.push({ user, pw: p || (old ? old.pw : '') });
+  }
+  return { list: list.length ? list : [{ user: '', pw: '' }] };
+}
+function inAcctList() { return [{ user: (INEWS.cfg && INEWS.cfg.user) || '', password: INEWS.pw }].concat(INEWS.more.map((x) => ({ user: x.user, password: x.pw }))); }
+/* حال كلّ حسابٍ وعنوانٍ لصفحة الإعدادات: on يقرأ الآن · ready جُرّب وجاهز · bad لا يعمل (code) · nopw بلا كلمة سرّ · none لم يُجرَّب بعد */
+function inLinkSt(h, cur) { return !h ? { st: 'none', code: '', at: 0 } : { st: !h.ok ? 'bad' : cur ? 'on' : 'ready', code: String(h.code || ''), at: Number(h.at) || 0 }; }
 function inState() {
   const c = INEWS.cfg || { hosts: [], user: '', queues: [], everyMs: 10000, matField: 'video-id', on: false };
   return { on: !!(INEWS.timer), hosts: c.hosts.slice(), user: c.user, queues: c.queues.map((q) => ({ q: q.q, bulletin: q.bulletin })), everyMs: c.everyMs, matField: c.matField,
+    accts: inAcctList().filter((a) => a.user).map((a) => Object.assign({ user: a.user, hasPassword: !!a.password }, a.password ? inLinkSt((INEWS.mem.as || {})[a.user], !!(INEWS.timer && INEWS.mem.cur && INEWS.mem.cur.user === a.user)) : { st: 'nopw', code: '', at: 0 })),
+    links: c.hosts.map((h) => { const p = inews.parseHost(h), k = p ? p.host + ':' + p.port : h; return Object.assign({ host: h }, inLinkSt((INEWS.mem.hs || {})[k], !!(INEWS.timer && INEWS.mem.cur && INEWS.mem.cur.host === k))); }),
+    demoHost: INEWS.demo ? INEWS.demo.host : '', demoQueues: INEWS.demo ? INEWS.demo.queues.map((q) => ({ q: q.q, bulletin: q.bulletin })) : [],
     hasPassword: !!INEWS.pw, body: !!c.body, demo: !!INEWS.demo, canStore: credCan(), lastAt: INEWS.lastAt, lastOk: INEWS.lastOk, lastError: INEWS.lastError, host: INEWS.host, polls: INEWS.polls, running: INEWS.running, counts: INEWS.counts };
 }
 function inSave() {
   const c = INEWS.cfg; if (!c) return;
-  if (INEWS.demo) return;   /* 1.9.24 — إعداد التجربة لا يُحفظ على القرص: الإعداد الحقيقيّ يعود حين تتوقّف */
-  agSaveCfg({ inews: { hosts: c.hosts, user: c.user, password: inEnc(INEWS.pw), queues: c.queues, everyMs: c.everyMs, matField: c.matField, on: !!c.on, body: !!c.body } });
+  agSaveCfg({ inews: { hosts: c.hosts, user: c.user, password: inEnc(INEWS.pw), queues: c.queues, everyMs: c.everyMs, matField: c.matField, on: !!c.on, body: !!c.body,
+    accts: INEWS.more.map((x) => ({ user: x.user, password: inEnc(x.pw) })) } });   /* user وpassword يبقيان للأوّل: نسخةٌ أقدم من التطبيق تقرأ الملفّ نفسه */
+}
+/* 1.9.32 (v2255) — محمد: «الاي بي رجع تغير… يتحفظ بشكل دقيق»: بعد الحفظ يُقرأ الملفّ من القرص ويُقارن، والصفحة لا تقول «محفوظ» إلّا بهذا */
+function inOnDisk() {
+  try {
+    const c = INEWS.cfg, d = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'config.json'), 'utf8')).inews || {};
+    return JSON.stringify([d.hosts, d.user, (d.accts || []).map((x) => x.user), d.queues, !!d.on]) === JSON.stringify([c.hosts, c.user, INEWS.more.map((x) => x.user), c.queues, !!c.on]);
+  } catch (e) { return false; }
 }
 function inSend(snap) { try { if (win && !win.isDestroyed()) win.webContents.send('tf-inews-rundown', snap); } catch (e) {} }
 /* دورةٌ واحدة: اتصالٌ واحد وكلّ الطوابير — وإن كانت دورةٌ ما زالت تعمل تُترك هذه */
 async function inTick() {
-  const c = INEWS.cfg; if (!c || INEWS.running) return null;
+  const c = INEWS.cfg; if (!c || INEWS.running || INEWS.checking) return null;   /* 1.9.32 (v2255) — الفحص والقراءة لا يدخلان معاً: حسابٌ بجلسةٍ واحدة يرفض الثانية */
   INEWS.running = true;
   const bridge = seg(require('os').hostname() || '', 60);
   let out;
   try {
-    const snap = await inews.pollOnce({ hosts: c.hosts, user: c.user, password: INEWS.pw, queues: c.queues, matField: c.matField, cache: INEWS.cache, withBody: !!c.body });
+    const o = { hosts: c.hosts, accts: inAcctList(), user: c.user, password: INEWS.pw, queues: c.queues, matField: c.matField, cache: INEWS.cache, withBody: !!c.body }, mem = INEWS.mem;
+    const snap = await inews.pollBest(o, mem);
+    if (!snap) { INEWS.running = false; return null; }   /* الدخول رُفض ثلاث مرّات: التجربة التالية بعد دقيقة */
     out = Object.assign({ bridge, everyMs: c.everyMs }, snap);
-    if (INEWS.demo) out.demo = true;   /* 1.9.24 — الصفحة لا تكتب لقطة التجربة في قاعدة المحطّة */
+    if (snap.ok && Date.now() - INEWS.spareAt > IN_SPARE_MS) { INEWS.spareAt = Date.now(); INEWS.spare = inews.probeSpare(o, mem).catch(() => 0); }   /* الاحتياطيّ يُجرَّب الآن لا وقت الحاجة إليه */
   } catch (e) {
     out = { at: Date.now(), ok: false, error: String((e && e.message) || e), bridge, everyMs: c.everyMs, host: '', results: [] };
-  } finally {
-    INEWS.running = false;
   }
+  if (INEWS.spare) { const sp = INEWS.spare; INEWS.spare = null; sp.then(() => { INEWS.running = false; }); } else INEWS.running = false;
   INEWS.polls++; INEWS.lastAt = out.at; INEWS.lastOk = !!out.ok; INEWS.host = out.host || '';
   const bad = (out.results || []).find((r) => !r.ok);
   INEWS.lastError = out.ok ? (bad ? bad.queue + ': ' + bad.error : '') : (out.error || 'failed');
@@ -2425,6 +2771,7 @@ async function inTick() {
 }
 function inStart() {
   if (INEWS.timer) clearInterval(INEWS.timer);
+  INEWS.mem = {}; INEWS.spareAt = 0;   /* 1.9.32 (v2255) — إعدادٌ جديد: يبدأ من الحساب الأوّل والعنوان الأوّل */
   INEWS.timer = setInterval(() => { inTick().catch(() => {}); }, INEWS.cfg.everyMs);
   inTick().catch(() => {});
 }
@@ -2434,24 +2781,22 @@ function inBoot() {
   const saved = (CFG.inews && typeof CFG.inews === 'object') ? CFG.inews : null; if (!saved) return;
   const v = inValid({}, saved); if (!v.cfg) return;
   INEWS.cfg = v.cfg; INEWS.pw = inDec(saved.password);
+  INEWS.more = (Array.isArray(saved.accts) ? saved.accts : []).slice(0, IN_LIMITS.accts - 1).map((x) => ({ user: String((x && x.user) || ''), pw: inDec(x && x.password) })).filter((x) => x.user && x.user !== v.cfg.user);   /* 1.9.32 (v2255) */
   if (v.cfg.on && v.cfg.hosts.length && v.cfg.user && INEWS.pw && v.cfg.queues.length) inStart();
 }
 app.on('ready', () => { try { inBoot(); } catch (e) { console.error('inews boot', e.message); } });
-app.on('before-quit', () => inStop());
+app.on('before-quit', () => { inStop(); inDemoStop().catch(() => {}); });
 ipcMain.handle('tf-inews-set', (ev, o) => {
   if (!fromApp(ev)) return { ok: false, error: 'origin' };
   o = (o && typeof o === 'object') ? o : {};
-  const v = inValid(o, INEWS.cfg || {});
-  if (v.error) return Object.assign({ ok: false, error: v.error }, inState());
-  if (o.password !== undefined && o.password !== '') {
-    const p = String(o.password);
-    if (p.length > IN_LIMITS.password || /[\r\n]/.test(p)) return Object.assign({ ok: false, error: 'bad_password' }, inState());
-    INEWS.pw = p;   /* كلمةٌ فارغة تُبقي المحفوظة */
-  }
-  if (v.cfg.on && !(v.cfg.hosts.length && v.cfg.user && INEWS.pw && v.cfg.queues.length)) return Object.assign({ ok: false, error: 'incomplete' }, inState());
-  INEWS.cfg = v.cfg; inSave(); INEWS.cache.clear();   /* 1.9.23 — إعدادٌ جديد (حقل المادّة أو الطوابير): الذاكرة تُبنى من جديد */
-  if (v.cfg.on) inStart(); else inStop();
-  return Object.assign({ ok: true }, inState());
+  const v = inValid(o, INEWS.cfg || {}), ac = inAccts(o, INEWS.cfg || {});
+  if (v.error || ac.error) return Object.assign({ ok: false, error: v.error || ac.error }, inState());
+  v.cfg.user = ac.list[0].user;
+  if (v.cfg.on && !(v.cfg.hosts.length && v.cfg.user && ac.list[0].pw && v.cfg.queues.length)) return Object.assign({ ok: false, error: 'incomplete' }, inState());
+  INEWS.cfg = v.cfg; INEWS.pw = ac.list[0].pw; INEWS.more = ac.list.slice(1);
+  inSave(); INEWS.cache.clear();   /* 1.9.23 — إعدادٌ جديد (حقل المادّة أو الطوابير): الذاكرة تُبنى من جديد */
+  if (v.cfg.on) inStart(); else { inStop(); INEWS.mem = {}; }
+  return Object.assign({ ok: true, saved: inOnDisk() }, inState());
 });
 ipcMain.handle('tf-inews-state', (ev) => fromApp(ev) ? Object.assign({ ok: true }, inState()) : { ok: false, error: 'origin' });
 ipcMain.handle('tf-inews-stop', (ev) => {
@@ -2463,55 +2808,82 @@ ipcMain.handle('tf-inews-stop', (ev) => {
 ipcMain.handle('tf-inews-test', async (ev, o) => {
   if (!fromApp(ev)) return { ok: false, error: 'origin' };
   o = (o && typeof o === 'object') ? o : {};
-  const v = inValid(o, INEWS.cfg || {});
-  if (v.error) return { ok: false, error: v.error };
-  const pw = (o.password !== undefined && o.password !== '') ? String(o.password).slice(0, IN_LIMITS.password) : INEWS.pw;
-  if (!(v.cfg.hosts.length && v.cfg.user && pw && v.cfg.queues.length)) return { ok: false, error: 'incomplete' };
+  const v = inValid(o, INEWS.cfg || {}), ac = inAccts(o, INEWS.cfg || {});
+  if (v.error || ac.error) return { ok: false, error: v.error || ac.error };
+  const accts = ac.list.filter((a) => a.user && a.pw).map((a) => ({ user: a.user, password: a.pw }));
+  if (!(v.cfg.hosts.length && ac.list[0].user && ac.list[0].pw && v.cfg.queues.length)) return { ok: false, error: 'incomplete' };
   try {
-    const snap = await inews.pollOnce({ hosts: v.cfg.hosts, user: v.cfg.user, password: pw, queues: v.cfg.queues, matField: v.cfg.matField });
+    const snap = await inews.pollOnce({ hosts: v.cfg.hosts, accts, queues: v.cfg.queues, matField: v.cfg.matField });
     return { ok: !!snap.ok, error: snap.ok ? '' : (snap.error || 'failed'), host: snap.host || '', at: snap.at, bytes: snap.bytes, enc: snap.enc || 'utf8',   /* 1.9.25 (v1878) */
       results: (snap.results || []).map((r) => ({ queue: r.queue, bulletin: r.bulletin, ok: r.ok, n: r.n, skipped: r.skipped, error: r.error, subQueues: r.subQueues })) };
   } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
 });
-/* 1.9.24 (v1800) — «جرّب بلا iNews»: خادم iNews تجريبيّ داخل التطبيق (inews-demo.cjs) على 127.0.0.1 بمنفذٍ عشوائيّ وأسماءٍ وهميّة.
-   تشغيله يحفظ الإعداد الحقيقيّ وكلمة سرّه في الذاكرة ويضع إعداد التجربة (لا يُكتب على القرص)، وإيقافه يعيدهما ويعيد التشغيل إن كان يعمل.
-   لقطات التجربة تحمل demo:true فلا تكتبها الصفحة في قاعدة المحطّة. */
+/* 1.9.24 (v1800) — «تدريب بلا iNews»: خادم iNews تجريبيّ داخل التطبيق (inews-demo.cjs) على 127.0.0.1 بمنفذٍ عشوائيّ وأسماءٍ وهميّة.
+   1.9.32 (v2255) — محمد: «الاي بي هون رجع تغير» و«نشرة المساء مرّتين»: كان التدريب يضع نفسه مكان الإعداد الحقيقيّ ويوقف الجسر، فتختفي
+   قصص المحطّة كلّها ويُحفظ ما يُكتب في الهواء. الآن له خادمه ونشراته ومؤقّته وذاكرته وحدها: لا يقرأ إعداد المحطّة ولا يكتبه ولا يوقفه.
+     { on: true }                 ← يشغّل الخادم ويعيد نشراته (shows) لتطابقها الصفحة
+     { on: true, queues: [...] }  ← يقرأ هذه النشرات كلّ عشر ثوان، ولقطاته demo:true فلا تكتبها الصفحة في قاعدة المحطّة
+     { on: false }                ← يوقف الخادم والمؤقّت */
 const inewsDemo = require('./inews-demo.cjs');
+async function inDemoTick() {
+  const D = INEWS.demo; if (!D || D.busy || !D.queues.length) return;
+  D.busy = true;
+  try {
+    const snap = await inews.pollOnce({ hosts: [D.host], user: 'inews', password: 'inews', queues: D.queues, cache: D.cache, withBody: true });
+    if (INEWS.demo === D) inSend(Object.assign({ bridge: seg(require('os').hostname() || '', 60), everyMs: 10000 }, snap, { demo: true }));
+  } catch (e) {} finally { D.busy = false; }
+}
+async function inDemoStop() {
+  const D = INEWS.demo; INEWS.demo = null; if (!D) return;
+  if (D.timer) clearInterval(D.timer);
+  try { await D.srv.close(); } catch (e) {}
+}
 ipcMain.handle('tf-inews-demo', async (ev, o) => {
   if (!fromApp(ev)) return { ok: false, error: 'origin' };
-  const on = !!(o && typeof o === 'object' && o.on === true);
-  if (on) {
-    if (INEWS.demo) return Object.assign({ ok: true }, inState());
+  o = (o && typeof o === 'object') ? o : {};
+  if (o.on !== true) { await inDemoStop(); return Object.assign({ ok: true }, inState()); }
+  let queues = [];
+  if (o.queues !== undefined) { const v = inValid({ hosts: [], queues: o.queues }, {}); if (v.error) return Object.assign({ ok: false, error: v.error }, inState()); queues = v.cfg.queues; }
+  if (!INEWS.demo) {
     let srv;
-    try { srv = await inewsDemo.start(0); } catch (e) { return { ok: false, error: 'demo_failed' }; }
-    INEWS.demo = { srv, host: '127.0.0.1:' + srv.port, real: INEWS.cfg ? JSON.parse(JSON.stringify(INEWS.cfg)) : null, realPw: INEWS.pw, wasOn: !!INEWS.timer };
-    inStop(); INEWS.cache.clear();
-    INEWS.cfg = { hosts: [INEWS.demo.host], user: 'inews', queues: [], everyMs: 10000, matField: 'video-id', on: false, body: !!(INEWS.demo.real && INEWS.demo.real.body) };
-    INEWS.pw = 'inews';
-    return Object.assign({ ok: true }, inState());
+    try { srv = await inewsDemo.start(0); } catch (e) { return Object.assign({ ok: false, error: 'demo_failed' }, inState()); }
+    INEWS.demo = { srv, host: '127.0.0.1:' + srv.port, queues: [], timer: null, cache: new Map(), busy: false };
   }
-  if (!INEWS.demo) return Object.assign({ ok: true }, inState());
-  const D = INEWS.demo; INEWS.demo = null; inStop(); INEWS.cache.clear();
-  try { await D.srv.close(); } catch (e) {}
-  INEWS.cfg = D.real; INEWS.pw = D.realPw;
-  if (D.wasOn && INEWS.cfg && INEWS.cfg.on) inStart();
+  const D = INEWS.demo;
+  if (!queues.length) {
+    const d = await inews.discover({ hosts: [D.host], user: 'inews', password: 'inews', root: 'SHOW' });
+    return Object.assign({ ok: true, shows: d.shows || [] }, inState());
+  }
+  D.queues = queues; D.cache.clear();
+  if (D.timer) clearInterval(D.timer);
+  D.timer = setInterval(() => { inDemoTick(); }, 10000);
+  inDemoTick();
   return Object.assign({ ok: true }, inState());
 });
 /* 1.9.24 (v1800) — «فحصٌ شامل»: الاتّصال بخطواته ثمّ قراءة كلّ طابورٍ محفوظ — بالإعداد المرسَل فوق المحفوظ، بلا مؤقّت */
 ipcMain.handle('tf-inews-check', async (ev, o) => {
   if (!fromApp(ev)) return { ok: false, error: 'origin' };
   o = (o && typeof o === 'object') ? o : {};
-  const v = inValid(o, INEWS.cfg || {});
-  if (v.error) return { ok: false, error: v.error };
+  const v = inValid(o, INEWS.cfg || {}), ac = inAccts(o, INEWS.cfg || {});
+  if (v.error || ac.error) return { ok: false, error: v.error || ac.error };
   const root = String(o.root == null || o.root === '' ? 'SHOW' : o.root).trim().toUpperCase();
   if (!IN_ROOT.test(root)) return { ok: false, error: 'bad_root' };
-  const pw = (o.password !== undefined && o.password !== '') ? String(o.password).slice(0, IN_LIMITS.password) : INEWS.pw;
-  if (!(v.cfg.hosts.length && v.cfg.user && pw)) return { ok: false, error: 'incomplete' };
-  if (INEWS.finding) return { ok: false, error: 'busy' };
-  INEWS.finding = true;
-  try { return await inews.fullCheck({ hosts: v.cfg.hosts, user: v.cfg.user, password: pw, root, queues: v.cfg.queues, matField: v.cfg.matField }); }
-  catch (e) { return { ok: false, step: 'net', error: String((e && e.message) || e).slice(0, 200) }; }
-  finally { INEWS.finding = false; }
+  const accts = ac.list.filter((a) => a.user && a.pw).map((a) => ({ user: a.user, password: a.pw }));
+  if (!(v.cfg.hosts.length && ac.list[0].user && ac.list[0].pw)) return { ok: false, error: 'incomplete' };
+  if (INEWS.finding || INEWS.checking) return { ok: false, error: 'busy' };
+  INEWS.checking = true;
+  const onStep = (x) => { try { if (win && !win.isDestroyed()) win.webContents.send('tf-inews-step', x); } catch (e) {} };   /* 1.9.32 (v2255) — الخطوة تصل وهي تعمل: الصفحة تقول ما يُفحص الآن */
+  try {
+    for (let i = 0; INEWS.running && i < 200; i++) await new Promise((r) => setTimeout(r, 100));   /* القراءة الجارية تنتهي أوّلاً */
+    const same = v.cfg.matField === (INEWS.cfg && INEWS.cfg.matField) && !!INEWS.timer;
+    const r = await inews.fullCheck({ hosts: v.cfg.hosts, accts, root, queues: v.cfg.queues, matField: v.cfg.matField, cache: same ? new Map(INEWS.cache) : null, withBody: !!v.cfg.body, onStep });
+    /* ما عرفه الفحص يُكتب في حال الحسابات والعناوين */
+    const at = Date.now(), M = INEWS.mem; M.hs = M.hs || {}; M.as = M.as || {};
+    (r.hosts || []).forEach((h) => { M.hs[h.host] = { ok: h.ok, at, code: h.code }; });
+    (r.accts || []).forEach((a) => { M.as[a.user] = { ok: a.ok, at, code: a.code }; });
+    return r;
+  } catch (e) { return { ok: false, step: 'net', error: String((e && e.message) || e).slice(0, 200) }; }
+  finally { INEWS.checking = false; }
 });
 /* 1.9.23 (v1793) — «اكتشف النشرات»: المجلّدات تحت SHOW ورن داون كلّ نشرة ورأسه، بالمضيفين والحساب المرسَلين فوق المحفوظ.
    قراءةٌ وحدها بلا مؤقّت، واكتشافٌ واحد في المرّة. الخطأ بخطوته (login · net · root · pasv) لتقول الصفحة أين المشكلة وكيف تُصلح. */
@@ -2519,15 +2891,14 @@ const IN_ROOT = /^[A-Za-z0-9._-]{1,64}$/;
 ipcMain.handle('tf-inews-discover', async (ev, o) => {
   if (!fromApp(ev)) return { ok: false, error: 'origin' };
   o = (o && typeof o === 'object') ? o : {};
-  const v = inValid(Object.assign({}, o, { queues: [] }), Object.assign({}, INEWS.cfg || {}, { queues: [] }));
-  if (v.error) return { ok: false, error: v.error };
+  const v = inValid(Object.assign({}, o, { queues: [] }), Object.assign({}, INEWS.cfg || {}, { queues: [] })), ac = inAccts(o, INEWS.cfg || {});
+  if (v.error || ac.error) return { ok: false, error: v.error || ac.error };
   const root = String(o.root == null || o.root === '' ? 'SHOW' : o.root).trim().toUpperCase();
   if (!IN_ROOT.test(root)) return { ok: false, error: 'bad_root' };
-  const pw = (o.password !== undefined && o.password !== '') ? String(o.password).slice(0, IN_LIMITS.password) : INEWS.pw;
-  if (!(v.cfg.hosts.length && v.cfg.user && pw)) return { ok: false, error: 'incomplete' };
-  if (INEWS.finding) return { ok: false, error: 'busy' };
+  if (!(v.cfg.hosts.length && ac.list[0].user && ac.list[0].pw)) return { ok: false, error: 'incomplete' };
+  if (INEWS.finding || INEWS.checking) return { ok: false, error: 'busy' };
   INEWS.finding = true;
-  try { return await inews.discover({ hosts: v.cfg.hosts, user: v.cfg.user, password: pw, root }); }
+  try { return await inews.discover({ hosts: v.cfg.hosts, accts: ac.list.filter((a) => a.user && a.pw).map((a) => ({ user: a.user, password: a.pw })), prefer: INEWS.mem.cur, root }); }
   catch (e) { return { ok: false, step: 'net', error: String((e && e.message) || e).slice(0, 200) }; }
   finally { INEWS.finding = false; }
 });

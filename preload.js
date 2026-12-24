@@ -28,7 +28,7 @@
    الغلاف 1.9.9 (v935): boot({stage, login, name, lang, tz}) الصفحة تقول أين وصلت لشاشة البداية (page · auth · data · ready)
      · نافذة شاشة البداية (--tf-splash) تحمل tfSplash وحده: on(حال) و cmd(retry · open · quit · autostart) — ولا tfDesktop فيها
    v936: splashPhotos([{s, u}]) صور الباب للجهاز · boot يقول show و err · حدث tf-splash-login (الدخول من شاشة البداية) · tfSplash.login(u, p, keep) */
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 /* 1.9.9 — شاشة البداية: جسرٌ أضيق على نافذتها وحدها، ولا شيء من جسر الصفحة */
 const SPLASH = (process.argv || []).includes('--tf-splash');
 if (SPLASH) {
@@ -52,6 +52,7 @@ const inewsArg = (o) => {
   if (o.matField !== undefined) out.matField = String(o.matField || '').slice(0, 60);
   if (o.on !== undefined) out.on = o.on === true;
   if (o.root !== undefined) out.root = String(o.root || '').slice(0, 80);
+  if (Array.isArray(o.accts)) out.accts = o.accts.slice(0, 6).map((a) => ({ user: String((a && a.user) || '').slice(0, 80), password: String((a && a.password) || '').slice(0, 160) }));   /* 1.9.32 (v2255) — حساباتٌ احتياطيّة */
   if (o.body !== undefined) out.body = o.body === true;   /* 1.9.23 (v1794) — «انقل نصّ القصص» */   /* 1.9.23 — المجلّد الرئيسيّ للاكتشاف */
   return out;
 };
@@ -71,6 +72,14 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   pinGlass: () => ipcRenderer.invoke('tf-pin-glass'),   /* 1.9.30 (v2199) — هل يقدر النظام على الزجاج خلف نافذة «النص كاملا»؟ */
   caps: () => ipcRenderer.invoke('tf-desk-caps'),
   idle: () => ipcRenderer.invoke('tf-idle'),   /* 1.9.31 (v2239) — منذ كم ثانية لُمس الكمبيوتر: رقمٌ واحد لا أكثر */
+  station: (o) => ipcRenderer.invoke('tf-station', { op: String((o && o.op) || '').slice(0, 8), root: String((o && o.root) || '').slice(0, 300), rel: String((o && o.rel) || '').slice(0, 160), on: !!(o && o.on === true),
+    n: String((o && o.n) || '').slice(0, 260), sg: String((o && o.sg) || '').slice(0, 60), mat: !!(o && o.mat === true), dirs: Array.isArray(o && o.dirs) ? o.dirs.slice(0, 60).map((x) => String(x).slice(0, 160)) : [] }),   /* 1.9.32 (v2251) — مجلّد كلّ طلب من كمبيوتر المحطّة: test · mk · hold */
+  play: (o) => ipcRenderer.invoke('tf-play', { op: ['names', 'last', 'stat', 'chk'].includes(o && o.op) ? o.op : '', root: String((o && o.root) || '').slice(0, 300), gen: String((o && o.gen) || '').slice(0, 20), n: String((o && o.n) || '').slice(0, 400), sg: String((o && o.sg) || '').slice(0, 60),
+    names: Array.isArray(o && o.names) ? o.names.slice(0, 200).map((x) => String(x).slice(0, 400)) : [] }),   /* 1.9.32 (v2254) — مجلّد البثّ: قراءةٌ فقط */
+  /* 1.9.32 (v2253) — مواد الطلب: الملفّ الذي سحبه المستخدم أو اختاره يُعطى نفسه، ومساره يُعرف هنا ويذهب إلى main وحده — الصفحة تأخذ رمزاً */
+  matAdd: (file) => { let p = ''; try { p = webUtils.getPathForFile(file); } catch (e) {} return p ? ipcRenderer.invoke('tf-mat', { op: 'add', path: p }) : Promise.resolve({ ok: false, error: 'no_path' }); },
+  mat: (o) => ipcRenderer.invoke('tf-mat', { op: ['gen', 'put', 'state', 'ack', 'drop', 'again'].includes(o && o.op) ? o.op : '', root: String((o && o.root) || '').slice(0, 300), own: String((o && o.own) || '').slice(0, 80), rel: String((o && o.rel) || '').slice(0, 160), req: String((o && o.req) || '').slice(0, 40), id: String((o && o.id) || '').slice(0, 20),
+    items: Array.isArray(o && o.items) ? o.items.slice(0, 40).map((x) => ({ t: String((x && x.t) || '').slice(0, 40), id: String((x && x.id) || '').slice(0, 20), p: String((x && x.p) || '').slice(0, 5), k: String((x && x.k) || '').slice(0, 6) })) : [] }),
   pick: (k) => ipcRenderer.invoke('tf-desk-pick', String(k || '')),
   fsAuto: (o) => ipcRenderer.invoke('tf-fs-auto', { show: String((o && o.show) || ''), title: String((o && o.title) || ''), ref: String((o && o.ref) || ''), role: String((o && o.role) || ''), day: String((o && o.day) || '') }),   /* 1.9.7 — ويوم البثّ */
   fsCheck: (p) => ipcRenderer.invoke('tf-fs-check', String(p || '')),
@@ -112,7 +121,7 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   inewsTest: (o) => ipcRenderer.invoke('tf-inews-test', inewsArg(o)),
   inewsStop: () => ipcRenderer.invoke('tf-inews-stop'),
   inewsDiscover: (o) => ipcRenderer.invoke('tf-inews-discover', inewsArg(o)),   /* 1.9.23 (v1793) — اكتشف النشرات */
-  inewsDemo: (o) => ipcRenderer.invoke('tf-inews-demo', { on: !!(o && o.on === true) }),   /* 1.9.24 (v1800) — جرّب بلا iNews */
+  inewsDemo: (o) => ipcRenderer.invoke('tf-inews-demo', Object.assign(inewsArg({ queues: o && o.queues }), { on: !!(o && o.on === true) })),   /* 1.9.24 (v1800) — تدريب بلا iNews · 1.9.32 (v2255) — بنشراته، بجانب الجسر الحقيقيّ */
   inewsCheck: (o) => ipcRenderer.invoke('tf-inews-check', inewsArg(o)),   /* 1.9.24 (v1800) — فحصٌ شامل */
   /* 1.9.28 (v2150) — حساب iNews للمحرّر على هذا الجهاز: الحالة (بلا كلمة المرور أبداً) · الدخول وحفظه · المسح · القراءة بحسابه */
   inewsMe: (o) => ipcRenderer.invoke('tf-inews-me', Object.assign({ op: String((o && o.op) || '').slice(0, 8), acct: String((o && o.acct) || '').slice(0, 64), remember: !!(o && o.remember === true) },
@@ -139,9 +148,9 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   },
   on: (ch, cb) => {
     if ((ch === 'tf-splash-login' || ch === 'tf-splash-lang') && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }   /* 1.9.10 — واللغة من شاشة البداية */   /* v936 — الدخول من شاشة البداية */
-    if (ch === 'tf-inews-rundown' && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }
+    if ((ch === 'tf-inews-rundown' || ch === 'tf-inews-step') && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }
     if (ch === 'tf-asr-get-progress' && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }   /* 1.9.28 (v2150) — تقدّم تنزيل whisper.cpp: قناةٌ باسمها   /* 1.9.6 (v752) — لقطة iNews: القناة التاسعة باسمها */
-    if (!['tf-fs-arrived', 'tf-media-progress', 'tf-media-ready', 'tf-media-failed', 'tf-avid-progress', 'tf-update-state', 'tf-agent-file', 'tf-llm-pull', 'tf-idle'].includes(ch) || typeof cb !== 'function') return false;
+    if (!['tf-fs-arrived', 'tf-media-progress', 'tf-media-ready', 'tf-media-failed', 'tf-avid-progress', 'tf-update-state', 'tf-agent-file', 'tf-llm-pull', 'tf-mat', 'tf-idle'].includes(ch) || typeof cb !== 'function') return false;
     ipcRenderer.on(ch, (e, d) => cb(d));
     return true;
   },
