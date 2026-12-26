@@ -74,7 +74,7 @@ const { app, BrowserWindow, shell, ipcMain, Menu, session, dialog, Tray, nativeI
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const { Readable } = require('stream');
 
 const CFG_DEFAULT = { url: 'https://aljadeedtv.takeflowtv.com', openPaths: true, zoom: 1.0, closeToTray: true, updates: { enabled: false } };
@@ -347,6 +347,7 @@ function trayMenu() {
   const auto = autoOn();
   return Menu.buildFromTemplate([
     { label: TL('افتح TakeFlow TV', 'Open TakeFlow TV'), click: showWin },
+    ...avidMenu(),   /* 1.9.33 (v2267) */
     { type: 'separator' },
     { label: TL('ابدأ مع تشغيل الجهاز', 'Start with the computer') + (auto ? TL(' — مفعّل', ' — on') : TL(' — مطفأ', ' — off')), type: 'checkbox', checked: !!auto, click: (it) => {
         autoSet(!!it.checked);
@@ -478,6 +479,7 @@ else {
   if (process.platform === 'win32') app.setAppUserModelId('tv.takeflow.desktop');   /* إشعارات ويندوز باسم البرنامج */
   app.whenReady().then(() => {
     idleWatch();   /* 1.9.31 */
+    aeWake();      /* 1.9.33 — باب لوحة After Effects */
     /* الإشعارات والحافظة مسموحة لموقع المحطة وحده — الباقي يُرفض.
        1.4.1 — والكتابة في مجلّدٍ يختاره المستخدم (fileSystem — File System Access في Electron 30+): كان يُرفض بصمت،
        فـ«اختر مجلّداً» في الاستوديو لا يختار شيئاً وتنزل الصور مضغوطةً إلى التنزيلات. المستخدم يختار المجلّد بنفسه
@@ -516,6 +518,7 @@ else {
     wireDownloads();
     try { protocol.handle('tfmedia', serveMedia); } catch (e) { console.error('tfmedia', e.message); }   /* 1.2 */
     setTimeout(proxySweep, 20000);
+    avidWake();   /* 1.9.33 (v2267) — قبل القائمة بجانب الساعة، ففيها بندها */
     createTray();
     createWindow();
     app.on('activate', () => showWin());
@@ -731,6 +734,10 @@ const OPEN_EXT = new Set(['mp4', 'm4v', 'mov', 'mxf', 'mpg', 'mpeg', 'mts', 'm2t
 ipcMain.handle('tf-open-path', async (ev, p, mode) => {   /* v1853 — mode الثالث: 'reveal' */
   if (!CFG.openPaths) return { ok: false, error: 'disabled' };
   if (!ev.senderFrame || !isAppUrl(ev.senderFrame.url)) return { ok: false, error: 'origin' };
+  return openPath(p, mode);
+});
+async function openPath(p, mode) {   /* 1.9.33 (v2267) — ومن نافذة Avid أيضاً */
+  if (!CFG.openPaths) return { ok: false, error: 'disabled' };
   const v = String(p || '').trim();
   if (!PATH_OK.test(v)) return { ok: false, error: 'bad_path' };
   let st = null;
@@ -745,7 +752,7 @@ ipcMain.handle('tf-open-path', async (ev, p, mode) => {   /* v1853 — mode ال
   }
   const err = await shell.openPath(v);
   return err ? { ok: false, error: err } : { ok: true };
-});
+}
 ipcMain.handle('tf-desktop-info', (ev) => fromApp(ev) ? ({ version: app.getVersion(), platform: process.platform, url: CFG.url, host: seg(require('os').hostname() || '', 60) }) : { ok: false, error: 'origin' });   /* 1.3.1 — اسم الجهاز: الوكيل يُعرَف به في الغرفة */
 /* الغلاف 1.1 — من صفحة المحطة وحدها */
 const fromApp = (ev) => !!(ev.senderFrame && isAppUrl(ev.senderFrame.url));   /* 1.4.1 — الأصل كاملاً لا بادئته */
@@ -1584,6 +1591,50 @@ ipcMain.handle('tf-agent-scan', async (ev) => {
   }
   return { ok: true, day, on: AGENT.on, files };
 });
+/* ═══ 1.9.33 (v2264) — لوحة After Effects: التطبيق يركّبها ويحدّثها (ae-set.js)، ويجيبها عمّا لا تعرفه وحدها ═══
+   من المفتوح حسابه الآن، وتذكرة دخوله: تعرفهما صفحة TakeFlow وحدها، فتُسأل (tf-ae) وتجيب (op: say). لا يمرّ ختم الحساب من هنا ولا كلمة مرور */
+const aeW = new Map(); let aeN = 0, aeX = null;
+const aePage = (c, app) => new Promise((res, rej) => {   /* app: لأيّ لوحةٍ التذكرة، ae أو avid (v2267) */
+  const no = (code) => rej(Object.assign(new Error(code), { code })); if (!win || win.isDestroyed() || !isAppUrl(win.webContents.getURL())) return no('no_app');
+  const id = ++aeN, t = setTimeout(() => { aeW.delete(id); no('timeout'); }, c === 'who' ? 2500 : 15000); aeW.set(id, (d) => { clearTimeout(t); aeW.delete(id); res(d); }); try { win.webContents.send('tf-ae', { id, c, app: app === 'avid' ? 'avid' : 'ae' }); } catch (e) { clearTimeout(t); aeW.delete(id); no('no_app'); }
+});
+const aeRun = (f, a) => new Promise((res) => { execFile(process.platform === 'win32' ? path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', f) : f, a, { windowsHide: true, timeout: 8000 }, (e, out) => res({ code: e ? 1 : 0, out: String(out || '') })); });
+async function idleHere() { const s = powerMonitor.getSystemIdleTime(); if (!Number.isFinite(s)) throw new Error('no_idle'); return { s: Math.max(0, Math.round(s)), locked: idleLocked }; }
+const aeSet = () => aeX || (aeX = require('./ae-set.js').make({ src: path.join(__dirname, 'ae'), home: app.getPath('home'), env: process.env, platform: process.platform, ver: app.getVersion(), store: path.join(app.getPath('userData'), 'ae.json'), tmp: app.getPath('temp'), run: aeRun,
+  hears: { idle: idleHere, who: () => aePage('who'), pass: () => aePage('pass') } }));
+ipcMain.handle('tf-ae', async (ev, o) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' }; const op = o && o.op, T = (v, n) => String(v || '').slice(0, n);
+  if (op === 'say') { const f = aeW.get(o.id), d = (o.data && typeof o.data === 'object') ? o.data : {}; if (f) f({ name: T(d.name, 80), name_en: T(d.name_en, 80), pass: T(d.pass, 200), error: T(d.error, 40) }); return { ok: !!f }; }
+  if (!['state', 'set', 'drop'].includes(op)) return { ok: false, error: 'bad_op' }; if (!/^(win32|darwin)$/.test(process.platform)) return { ok: false, error: 'no_os' };
+  try { const x = op === 'state' ? await aeSet().state() : op === 'drop' ? await aeSet().drop() : await aeSet().set({ station: APP_ORIGIN, hand: o.hand === true }); return Object.assign(x, { pc: String(require('os').hostname() || '').slice(0, 60), now: app.getVersion() }); } catch (e) { return { ok: false, error: 'failed', why: T(e && e.code, 40) }; }
+});
+function aeWake() { if (/^(win32|darwin)$/.test(process.platform)) aeSet().wake().catch(() => {}); }   /* من أوّل تشغيل التطبيق، قبل أن يدخل أحدٌ في TakeFlow */
+app.on('before-quit', () => { if (aeX) aeX.shut(); });
+/* ═══ 1.9.33 (v2267) — نافذة TakeFlow فوق Avid (avid-win.js): ما تطلبه صفحتها (tf-host)، وما يطلبه البرنامج منها (tf-avid-win): فتحها على طلب، وهل شغّلها الأدمن، وهل تُفتح مع تشغيل البرنامج ═══ */
+let avX = null;
+function avidWin() {
+  if (avX) return avX;
+  const areas = () => { const s = require('electron').screen, m = s.getPrimaryDisplay(); return [m].concat(s.getAllDisplays().filter((d) => d.id !== m.id)).map((d) => d.workArea); };
+  /* طلبٌ في TakeFlow يُفتح في نافذة البرنامج لا في المتصفّح */
+  const url = (u) => { if (!isAppUrl(u)) return openExt(u); const m = /^#([A-Za-z0-9/_-]{1,120})$/.exec(new URL(u).hash); if (!(m && deepOpen(m[1]))) showWin(); return true; };
+  return (avX = require('./avid-win.js').make({ BrowserWindow, areas, store: path.join(app.getPath('userData'), 'avid.json'), web: { devTools: DEVTOOLS }, icon: ICON_WIN, ver: app.getVersion(), pc: String(require('os').hostname() || '').slice(0, 60),
+    url: () => new URL(CFG.url).origin + '/panel.html?for=avid&l=' + (trayEn() ? 'en' : 'ar'), isApp: isAppUrl, menu: wireContextMenu, offline: (u, code, desc) => offlineHTML('net', u, code, desc, true),
+    ask: { idle: idleHere, who: () => aePage('who', 'avid'), pass: () => aePage('pass', 'avid'), url, open: (p) => openPath(p), reveal: (p) => openPath(p, 'reveal'), files: filesAt, view: mediaOpen, drag: dragFiles } }));
+}
+ipcMain.handle('tf-host', (ev, cmd, arg) => avidWin().call(ev, String(cmd || ''), arg));
+ipcMain.handle('tf-avid-win', (ev, o) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' }; const op = o && o.op, A = avidWin();
+  if (op === 'open') { if (SCREEN) return { ok: false, error: 'screen' }; A.set('on', true); A.open(o.rid); }
+  else if (op === 'on' || op === 'auto') A.set(op, o.on === true); else if (op !== 'state') return { ok: false, error: 'bad_op' };
+  if (op !== 'state' && tray) tray.setContextMenu(trayMenu()); return Object.assign({ ok: true }, A.state());
+});
+function avidWake() { if (SCREEN || !fs.existsSync(path.join(app.getPath('userData'), 'avid.json'))) return; try { avidWin().wake(); } catch (e) { console.error('avid window', e.message); } }
+/* تظهر في القائمة بجانب الساعة حيث شغّلها الأدمن وحده */
+function avidMenu() {
+  if (SCREEN || !avX || !avX.state().on) return []; const s = avX.state();
+  return [{ label: TL('نافذة TakeFlow فوق Avid', 'TakeFlow window over Avid'), click: () => avidWin().open('') },
+    { label: TL('افتح نافذة Avid مع تشغيل TakeFlow', 'Open the Avid window when TakeFlow starts'), type: 'checkbox', checked: s.auto, click: (it) => { avidWin().set('auto', !!it.checked); if (tray) tray.setContextMenu(trayMenu()); } }];
+}
 /* ═══ 1.9.31 (v2239) — عدّاد العمل: منذ كم ثانية لُمس الكمبيوتر، وهل الشاشة مقفلة. رقمٌ واحد وعلامة — لا مفتاح ولا نافذة ولا اسم برنامج ═══ */
 let idleLocked = false, idleL = false, idleP = false;   /* مقفلة أو نائم — من يصحو ما زال على شاشة القفل */
 ipcMain.handle('tf-idle', (ev) => { if (!fromApp(ev)) return null; let s = null; try { s = powerMonitor.getSystemIdleTime(); } catch (e) {} return { s: Number.isFinite(s) ? Math.max(0, Math.round(s)) : null, locked: idleLocked }; });
@@ -1743,8 +1794,8 @@ ipcMain.handle('tf-station', async (ev, o) => {
    · add ملفٌّ سحبه إلى الصفحة أو اختاره: المسار يأتي من preload (webUtils) لا من الصفحة، والصفحة تأخذ رمزاً لا مساراً · gen ما في مجلّد «مواد عامة» · put تنسخ ما اختير · state ما ينتظر وما انتهى · ack «كتبتُه» · drop لا تنسخه
    · النسخ إلى ملفٍّ مؤقّت ثمّ يأخذ اسمه حين يكتمل ويساوي حجمه حجم الأصل: لا يرى أحدٌ نصف ملفّ. والاسم يُحجز أوّلاً فلا يكتب فوق ملفٍّ موجود.
    · ما لم ينتهِ يُحفظ على هذا الجهاز ويُكمل حين يُفتح التطبيق. لا يُمحى هنا إلّا ما كتبته هذه الدوالّ نفسها ولم يكتمل. */
-const MAT_KIND = { video: ['mp4', 'mov', 'mxf', 'avi', 'm4v', 'mkv', 'webm', 'mts', 'm2ts', 'mpg', 'mpeg', 'wmv', '3gp', 'dv'], audio: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'aif', 'aiff', 'flac', 'wma'],
-  image: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'tif', 'tiff', 'bmp', 'psd', 'ai', 'eps', 'svg', 'tga'], doc: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'ppt', 'pptx', 'txt', 'rtf', 'srt'] };
+const MAT_KIND = { video: ['mp4', 'mov', 'mxf', 'avi', 'm4v', 'mkv', 'webm', 'mts', 'm2ts', 'mpg', 'mpeg', 'wmv', '3gp', 'dv'], audio: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'aif', 'aiff', 'flac', 'wma', 'amr'],
+  image: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'psd', 'ai', 'eps', 'svg', 'tga'], doc: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'ppt', 'pptx', 'txt', 'rtf', 'srt'] };
 const matKind = (n) => Object.keys(MAT_KIND).find((k) => MAT_KIND[k].includes(extOf(n))) || '';
 const MAT_OWN = /^(?:PROGRAMS[\\/])?[A-Za-z0-9][A-Za-z0-9-]{0,47}$/, MAT_ID = /^[a-z0-9]{4,20}$/, MAT_REQ = /^[0-9a-fA-F-]{8,40}$/, MAT_TMP = /^\.tf-[a-z0-9]{4,20}\.part$/;
 const MAT_SRC = new Map(), matD = new Map(), MAT_FILE = () => path.join(app.getPath('userData'), 'mat-queue.json');
@@ -1783,6 +1834,13 @@ async function matList(root, rel) {
   }
   return out;
 }
+/* الملفّ المؤقّت يأخذ اسمه: أوّل رقمٍ فارغ، يُحجز قبل أن يُكتب، فلا يُمسّ ملفّ أحد */
+async function matLand(X, dir, part, base, end) {
+  let f = '';
+  for (let i = 1; i < 1000 && !f; i++) { const n = base + String(i).padStart(2, '0') + end; try { await (await within(fs.promises.open(X.join(dir, n), 'wx'), 8000)).close(); f = n; } catch (e) { if (!e || e.code !== 'EEXIST') throw e; } }
+  try { await within(fs.promises.rename(part, X.join(dir, f)), 15000); } catch (e) { try { await fs.promises.unlink(X.join(dir, f)); } catch (er) {} throw e; }   /* الاسم الذي حجزناه فارغاً */
+  return f;
+}
 /* نسخةٌ واحدة ← '' أو سبب التعذّر */
 async function matCopy(x) {
   const X = PX(x.root), dir = X.join(x.root, ...x.rel.split(/[\\/]/), 'MATERIAL'), part = X.join(dir, '.tf-' + x.id + '.part');
@@ -1793,9 +1851,7 @@ async function matCopy(x) {
     await require('stream/promises').pipeline(fs.createReadStream(x.src, { highWaterMark: 4194304 }), async function* (src) { for await (const b of src) { done += b.length; last = Date.now(); if (last - shown > 400) { shown = last; x.pct = st.size ? Math.min(99, Math.floor(done / st.size * 100)) : 0; matSend(matSay(x)); } yield b; } }, fs.createWriteStream(part, { highWaterMark: 4194304 }), { signal: ac.signal });
     if ((await within(fs.promises.stat(part), 8000)).size !== st.size) throw Object.assign(new Error('size'), { code: 'ESIZE' });
     if (x.gone) throw Object.assign(new Error('drop'), { code: 'EDROP' });
-    const [, slug, code] = /^\d{6}_([a-z0-9-]+)_([A-Z0-9]+)$/.exec(x.rel.split(/[\\/]/).pop()), base = [slug, x.p, x.k].filter(Boolean).join('_') + '_', ext = '.' + extOf(x.src); let f = '';
-    for (let i = 1; i < 1000 && !f; i++) { const n = base + String(i).padStart(2, '0') + '_' + code + ext; try { await (await within(fs.promises.open(X.join(dir, n), 'wx'), 8000)).close(); f = n; } catch (e) { if (!e || e.code !== 'EEXIST') throw e; } }
-    try { await within(fs.promises.rename(part, X.join(dir, f)), 15000); } catch (e) { try { await fs.promises.unlink(X.join(dir, f)); } catch (er) {} throw e; }   /* الاسم الذي حجزناه فارغاً */
+    const [, slug, code] = /^\d{6}_([a-z0-9-]+)_([A-Z0-9]+)$/.exec(x.rel.split(/[\\/]/).pop()), f = await matLand(X, dir, part, [slug, x.p, x.k].filter(Boolean).join('_') + '_', '_' + code + '.' + extOf(x.src));
     x.f = f; x.z = st.size; if (/^(video|audio)$/.test(matKind(x.src))) { try { x.d = await matDur(X.join(dir, f), X.join(dir, f) + '|' + st.size); } catch (e) {} }
     return '';
   } catch (e) {
@@ -1896,8 +1952,116 @@ ipcMain.handle('tf-play', async (ev, o) => {
   } catch (e) { return { ok: false, error: e && e.code === 'ENOTDIR' ? 'not_dir' : errOf(e) }; }
   return { ok: false, error: 'bad_op' };
 });
+/* ═══ 1.9.33 (v2261) — مواد من الخارج: كمبيوتر المحطّة ينزّلها من الإنترنت إلى مجلّد الطلب ويفحصها. وما لا طلب له ينزل في OUTSIDE ═══
+   · get هذا الملفّ مطلوب (أو عنوانٌ جديد له) · state أين وصل كلّ واحد، وهي نبضة الصفحة: توقّفت دقيقتين ونصفاً؟ يتوقّف التنزيل · land كلّ شيءٍ تمام، خذ اسمك · stop أُزيل: لا يُكتب · hold ينزّله الآخر · ack قالته الصفحة للقاعدة
+   · انقطع النت أو أُطفئ الجهاز: ما نزل يبقى في .tf-….part بجانب مكانه، ويكمل من حيث توقّف، ولو أكمله الجهاز الاحتياطيّ.
+   · لا يأخذ اسمه في المجلّد إلّا وحجمه كاملٌ ويُفتح. ولا يُمحى هنا إلّا ملفّ .part الذي كتبته هذه الدوالّ. */
+const OUT_REL = /^OUTSIDE[\\/]\d{6}_[a-z0-9-]{1,24}_[A-Z0-9]{3}$/, OUT_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/, OUT_URL = /^https:\/\/[^/?#\s@]+\/storage\/v1\/object\/sign\/outside\/\S+$/;
+const OUT = { q: null, ac: new Map(), beat: 0, t: null, wait: [2000, 5000, 10000, 20000, 30000], idle: 60000, off: 60000, dead: 150000 }, OUT_FILE = () => path.join(app.getPath('userData'), 'out-queue.json');
+const outLoad = () => { if (!OUT.q) { try { OUT.q = JSON.parse(fs.readFileSync(OUT_FILE(), 'utf8')).filter((x) => x && outGood(x)); } catch (e) { OUT.q = []; } OUT.q.forEach((x) => { if (x.st !== 'ok') x.st = 'part'; }); } return OUT.q; };   /* بعد التشغيل: القاعدة تقول ما بقي مطلوباً */
+const outSave = () => { try { fs.writeFileSync(OUT_FILE(), JSON.stringify(OUT.q.map((x) => Object.assign({}, x, { url: undefined, back: undefined })))); } catch (e) {} };
+const outGood = (x) => OUT_ID.test(x.id) && !!stRoot(x.root) && (x.own ? OUT_REL : ST_REL).test(x.rel) && !!matKind('a.' + x.x) && x.z > 0 && x.z <= 2 ** 40 && Number.isSafeInteger(x.z);
+const outDir = (x) => PX(x.root).join(x.root, ...x.rel.split(/[\\/]/), ...(x.own ? [] : ['MATERIAL'])), outPart = (x) => PX(x.root).join(outDir(x), '.tf-' + x.id.replace(/-/g, '') + '.part');
+const outSay = (x) => ({ id: x.id, st: x.st, pct: x.pct || 0, e: x.e || '', f: x.f || '', d: x.d || 0, dir: x.rel });
+const outErr = (e) => { const c = e && e.code; return c === 'ENOSPC' || c === 'EDQUOT' ? 'no_space' : c === 'EACCES' || c === 'EPERM' ? 'denied' : /^(net|url|halt|size|gone|no_space)$/.test(c) ? c : 'off'; };
+const outX = (code) => Object.assign(new Error(code), { code });
+async function outDrop(x) { x.gone = true; const a = OUT.ac.get(x.id); if (a) a.abort(); OUT.q = OUT.q.filter((q) => q !== x); if (!a && x.st !== 'ok') { try { await within(fs.promises.unlink(outPart(x)), 8000); } catch (e) {} } }   /* ما زال يُكتب؟ يمحوه outOne حين يتوقّف */
+/* من الإنترنت إلى .part، من حيث توقّف */
+async function outFetch(x, part, at, sig, live) {
+  let r; try { r = await doorFetch(x.url, { headers: at ? { Range: 'bytes=' + at + '-' } : {}, cache: 'no-store', signal: sig }); } catch (e) { throw outX('net'); }
+  if ([400, 401, 403, 404, 410].includes(r.status)) throw outX('url'); if (r.status !== 200 && r.status !== 206) throw outX(r.status === 416 ? 'size' : 'net');
+  if (at && (r.status === 200 || Number((/^bytes (\d+)-/.exec(r.headers.get('content-range') || '') || [])[1]) !== at)) { if (r.status !== 200) throw outX('size'); at = 0; }   /* الخادم أعاده من أوّله */
+  const h = await within(fs.promises.open(part, at ? 'r+' : 'w'), 8000); let pos = at, L = [], n = 0, shown = 0, wrote = Date.now();
+  const flush = async () => { const b = Buffer.concat(L, n); L = []; n = 0; for (let i = 0; i < b.length;) { const w = await within(h.write(b, i, b.length - i, pos), 60000); i += w.bytesWritten; pos += w.bytesWritten; } };
+  try {
+    try {
+      for await (const c of r.body) {
+        live(); if (pos + n + c.length > x.z) { n = 0; L = []; throw outX('size'); } L.push(Buffer.from(c)); n += c.length; if (n >= 4194304 || Date.now() - wrote > 2000) { await flush(); wrote = Date.now(); }
+        if (Date.now() - shown > 300) { shown = Date.now(); x.pct = Math.min(98, Math.floor((pos + n) / x.z * 100)); if (shown - OUT.beat > OUT.dead) throw outX('halt'); }
+      }
+    } catch (e) { throw e && /^(size|halt|ENOSPC|EDQUOT|EACCES|EPERM|EIO|ETIMEOUT|EBADF)$/.test(e.code) ? e : outX('net'); } finally { await flush(); }
+  } finally { await h.close().catch(() => {}); }
+  if (pos < x.z) throw outX('net');
+}
+/* رُبط بطلبٍ بعد أن نزل: يُنسخ من OUTSIDE، والأصل يبقى مكانه */
+async function outCopy(x, part, sig, live) {
+  const src = PX(x.root).join(x.root, ...x.from.dir.split(/[\\/]/), x.from.f), s = await stStat(src); if (!s) throw outX('gone'); x.z = s.size; let n = 0;
+  await require('stream/promises').pipeline(fs.createReadStream(src, { highWaterMark: 4194304 }), async function* (I) { for await (const b of I) { live(); n += b.length; x.pct = Math.min(98, Math.floor(n / s.size * 100)); yield b; } }, fs.createWriteStream(part, { highWaterMark: 4194304 }), { signal: sig });
+}
+/* يُفتح؟ ← '' أو cut (وصلنا كلّه، لكنّه مقطوعٌ عند صاحبه) أو type (ليس ما يقوله اسمه) */
+const OUT_MEDIA = /^(?:[\s\S]{4}(?:ftyp|moov|mdat|wide|free|skip|pnot)|\x1aE\xdf\xa3|RIFF|RF64|\x06\x0e\+4|\x00\x00\x01|G[\s\S]{187}G|[\s\S]{4}G[\s\S]{191}G|ID3|\xff(?:\xd8\xff|[\xe0-\xff])|fLaC|OggS|#!AMR|\x89PNG|GIF8|II\*\x00|MM\x00\*|FORM|BM)/;
+/* قُطع قبل أن يصل إلينا؟ في mp4 وmov كلّ قسمٍ يقول طوله: قسمٌ يمتدّ بعد آخر الملفّ يعني أنّ آخره ناقص، ولو فُتح أوّله */
+async function outShort(h, z) {
+  const b = Buffer.alloc(16); for (let at = 0, i = 0; at + 8 <= z && i < 4000; i++) {
+    const { bytesRead: n } = await within(h.read(b, 0, 16, at), 15000), t = b.toString('latin1', 4, 8); let w = b.readUInt32BE(0); if (n < 8 || !/^[A-Za-z0-9 \xa9]{4}$/.test(t)) return false;
+    if (w === 1 && n === 16) w = Number(b.readBigUInt64BE(8)); if (w < 8) return false; at += w; if (at > z) return /^(?:mdat|moov|moof|free|skip|uuid)$/.test(t);
+  }
+  return false;
+}
+async function outCheck(f, x) {
+  const B = Buffer.alloc(4096), h = await within(fs.promises.open(f, 'r'), 8000); let n = 0, short = false; try { n = (await within(h.read(B, 0, 4096, 0), 15000)).bytesRead; short = /^[\s\S]{4}(?:ftyp|moov|mdat|wide|free|skip|pnot)/.test(B.toString('latin1', 0, 8)) && await outShort(h, x.z); } finally { await h.close().catch(() => {}); }
+  const s = B.toString('latin1', 0, n), k = matKind('a.' + x.x); if (/^(?:MZ|\x7fELF|#!(?!AMR)|Rar!|7z\xbc\xaf|\xca\xfe\xba\xbe)/.test(s)) return 'type';
+  if (k === 'doc') return (x.x === 'pdf' ? /%PDF-/ : /^(?:txt|csv|srt)$/.test(x.x) ? /^(?:\xff\xfe|\xfe\xff|[^\x00]*$)/ : /^(?:PK\x03\x04|\xd0\xcf\x11\xe0|\{\\rtf|\s*<)/).test(s) ? '' : 'type';
+  if (!OUT_MEDIA.test(s)) return 'type'; if (short) return 'cut'; if (k === 'image' && /^[\s\S]{4}ftyp/.test(s)) return '';   /* HEIC: صورة الآيفون، ولا تقرؤها كلّ أداة */
+  const r = await stDecode(['-i', f].concat(k === 'audio' ? ['-map', '0:a:0', '-t', '2'] : k === 'image' ? ['-map', '0:v:0', '-frames:v', '1'] : ['-map', '0:v:0', '-map', '0:a:0?', '-t', '2']));
+  if (r.e === 'no_tool' || r.e === 'tool') return ''; if (r.e) throw outX('off'); if (k !== 'image' && r.dur) x.d = Math.round(r.dur * 10) / 10;
+  return (k === 'audio' ? r.t > 0 : r.fr > 0) ? '' : 'cut';
+}
+async function outOne(x) {
+  const ac = new AbortController(), part = outPart(x); let last = Date.now(), quiet = false; const live = () => { last = Date.now(); }, tm = setInterval(() => { if (Date.now() - last > OUT.idle) { quiet = true; ac.abort(); } }, 1000); OUT.ac.set(x.id, ac);
+  Object.assign(x, { st: 'load', e: '' });
+  try {
+    if (!(await within(fs.promises.stat(x.root), 8000)).isDirectory()) throw outX('off'); await within(fs.promises.mkdir(outDir(x), { recursive: true }), 8000);
+    let at = x.from ? 0 : ((await stStat(part)) || { size: 0 }).size; if (at > x.z) at = 0; if (at && !x.back) at = Math.max(0, at - 1048576);   /* آخر ميغا كُتبت قبل أن ينطفئ الجهاز: تُعاد */
+    x.back = true; let free = -1; try { const s = await within(fs.promises.statfs(x.root), 8000); free = s.bavail * s.bsize; } catch (e) {} if (free >= 0 && free < x.z - at + 209715200) throw outX('no_space');
+    if (x.from) await outCopy(x, part, ac.signal, live); else if (at < x.z) await outFetch(x, part, at, ac.signal, live);
+    clearInterval(tm); if (x.gone) throw outX('halt'); const st = await stStat(part); if (!st) throw outX('off'); if (st.size !== x.z) throw outX('size');
+    Object.assign(x, { st: 'check', pct: 99 }); let bad = await outCheck(part, x); if (bad) { await new Promise((r) => setTimeout(r, 1500)); const s2 = await stStat(part); if (!s2 || s2.size !== x.z) throw outX('off'); bad = await outCheck(part, x); }   /* مرّتان: انقطاع الشبكة وهو يُقرأ ليس عيباً في الملفّ */
+    if (bad) { try { await within(fs.promises.unlink(part), 8000); } catch (e) {} Object.assign(x, { st: 'bad', e: bad }); } else x.st = 'have';
+  } catch (er) {
+    let e = x.gone || ac.signal.aborted && !quiet ? 'halt' : quiet ? (x.from ? 'off' : 'net') : outErr(er);
+    if (e === 'size') { try { await within(fs.promises.unlink(part), 8000); } catch (z) {} if ((x.sz = (x.sz || 0) + 1) >= 3) { Object.assign(x, { st: 'bad', e }); return; } e = 'net'; }   /* لا يطابق: من أوّله، ثلاث مرّات */
+    if (e === 'halt') { x.st = 'part'; if (x.gone) { try { await within(fs.promises.unlink(part), 8000); } catch (z) {} } return; }
+    if (e === 'gone') { Object.assign(x, { st: 'bad', e }); return; }
+    if (e === 'url') { x.url = ''; x.ur = (x.ur || 0) + 1; }
+    x.no = e === 'net' && x.pct > (x.was || 0) ? 0 : (x.no || 0) + 1; x.was = x.pct;
+    Object.assign(x, { st: 'wait', e, next: Date.now() + (e === 'net' ? OUT.wait[Math.min(x.no, OUT.wait.length - 1)] : e === 'url' ? (x.ur > 3 ? OUT.off : 0) : OUT.off) });
+  } finally { clearInterval(tm); OUT.ac.delete(x.id); }
+}
+/* اثنان معاً: صورةٌ لا تنتظر فيديو كبيراً */
+function outRun() {
+  clearTimeout(OUT.t); if (Date.now() - OUT.beat > OUT.dead) return; const now = Date.now(), L = outLoad();
+  for (const x of L) { if (OUT.ac.size >= 2) break; if ((x.st === 'q' || x.st === 'wait' && x.next <= now) && (x.url || x.from) && !OUT.ac.has(x.id)) outOne(x).catch(() => { x.st = 'part'; }).then(() => { outSave(); outRun(); }); }
+  const w = L.filter((x) => x.st === 'wait' && (x.url || x.from) && x.next > now); if (w.length) { OUT.t = setTimeout(outRun, Math.max(50, Math.min(...w.map((x) => x.next)) - now)); if (OUT.t.unref) OUT.t.unref(); }
+}
+ipcMain.handle('tf-out', async (ev, o) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  const op = String((o && o.op) || ''), Q = outLoad(), id = String((o && o.id) || ''), x = Q.find((q) => q.id === id);
+  if (op === 'state') {   /* on: هذا الجهاز هو العامل الآن. لا؟ يتوقّف كلّ شيء، وما نزل يبقى للآخر */
+    if (o.on === true) { OUT.beat = Date.now(); outRun(); } else if (o.on === false) { OUT.beat = 0; clearTimeout(OUT.t); for (const q of Q) { const a = OUT.ac.get(q.id); if (a) a.abort(); else if (!/^(ok|bad)$/.test(q.st)) q.st = 'part'; } }
+    return { ok: true, list: Q.map(outSay) };
+  }
+  if (op === 'get') {
+    const j = { id, root: stRoot(o.root), rel: String(o.rel || ''), own: o.own === true, z: Number(o.z), x: String(o.x || ''), p: /^P\d{2,3}$/.test(o.p) ? o.p : '', w: /^[a-z0-9-]{1,24}$/.test(o.w) ? o.w : '', src: o.src === 'TEAM' ? 'TEAM' : 'OUT' }, F = o.from && typeof o.from === 'object' ? { dir: String(o.from.dir || ''), f: String(o.from.f || '') } : null;
+    if (!outGood(j)) return { ok: false, error: 'bad_name' }; if (F && !(OUT_REL.test(F.dir) && F.f && F.f.length <= 200 && !/[\\/:*?"<>|\x00-\x1f]/.test(F.f) && !/^\./.test(F.f))) return { ok: false, error: 'bad_name' };
+    const url = String(o.url || ''); if (!F && url && !OUT_URL.test(url)) return { ok: false, error: 'bad_url' };
+    if (x && /^(ok|bad|have|check|load)$/.test(x.st)) return { ok: true, st: x.st };
+    if (F && j.own) { if (x) OUT.q = Q.filter((q) => q !== x); OUT.q.push(Object.assign(j, { st: 'ok', f: F.f, pct: 100 })); outSave(); return { ok: true, st: 'ok' }; }   /* ملفّاته تبقى حيث هي: الطلب بلا مجلّد */
+    if (x) { if (x.root !== j.root || x.rel !== j.rel) { try { await within(fs.promises.unlink(outPart(x)), 8000); } catch (e) {} } Object.assign(x, j, F ? { from: F } : url ? { url } : {}, x.st === 'part' || x.e === 'url' ? { st: 'q', e: '', next: 0 } : {}); } else OUT.q.push(Object.assign(j, F ? { from: F } : { url }, { st: 'q', at: Date.now() }));
+    outSave(); outRun(); return { ok: true, st: 'q' };
+  }
+  if (op === 'land') {
+    if (!x || x.st !== 'have') return { ok: false, error: 'gone' }; x.st = 'land'; const X = PX(x.root), dir = outDir(x), [, a, code] = /^\d{6}_([a-z0-9-]+)_([A-Z0-9]+)$/.exec(x.rel.split(/[\\/]/).pop());
+    const who = x.w.replace(/(^|-)([a-z])/g, (m, b, c) => b + c.toUpperCase()).replace(/^-+|-+$/g, ''), base = (x.own ? [x.src, who || 'Someone'] : [a, x.p, x.src, who]).filter(Boolean).join('_') + '_';
+    try { x.f = await matLand(X, dir, outPart(x), base, '_' + code + '.' + x.x); Object.assign(x, { st: 'ok', pct: 100 }); outSave(); return Object.assign({ ok: true }, outSay(x)); } catch (e) { Object.assign(x, { st: 'wait', e: outErr(e), next: Date.now() + OUT.off }); return { ok: false, error: x.e }; }
+  }
+  if (op === 'hold') { for (const q of Q.filter((y) => (Array.isArray(o.ids) ? o.ids : []).includes(y.id) && !/^(ok|bad)$/.test(y.st))) { const a = OUT.ac.get(q.id); if (a) a.abort(); else q.st = 'part'; } return { ok: true }; }   /* ينزّله الكمبيوتر الآخر: ما كُتب يبقى له */
+  if (op === 'stop') { for (const q of Q.filter((y) => (Array.isArray(o.ids) ? o.ids : []).includes(y.id))) await outDrop(q); outSave(); return { ok: true }; }
+  if (op === 'ack') { OUT.q = Q.filter((q) => q !== x || !/^(ok|bad)$/.test(q.st)); outSave(); return { ok: true }; }
+  return { ok: false, error: 'bad_op' };
+});
 ipcMain.handle('tf-desk-caps', (ev) => fromApp(ev)
-  ? { v: '1.9.32', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, pinGlass: true, idle: true, station: true, mat: true, play: true, inews2: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true }
+  ? { v: '1.9.33', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, pinGlass: true, idle: true, station: true, mat: true, play: true, aeSet: true, avidWin: true, inews2: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true, out: true }
   : {});
 /* 1.9.1 (v715) — «أعد التسمية» من تقرير الاستلام: في المجلّد نفسه وحده داخل جذر المصدر · اسمٌ آمن بلا مسار ولا امتدادٍ آخر ·
    لا يكتب فوق ملفٍّ موجود. الوكيل يرى الاسم الجديد في دورته التالية فيستلمه بقاعدته. */
@@ -2070,12 +2234,14 @@ function ffmpegPath() {
 const PROXY_DIR = () => path.join(app.getPath('userData'), 'proxies');
 const JOBS = new Map();
 const secs = (t) => { const m = /(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(t || ''); return m ? (+m[1]) * 3600 + (+m[2]) * 60 + parseFloat(m[3]) : 0; };
+const JOB_TO = new Map();   /* 1.9.33 (v2267) — من ينتظر النسخة: قد تطلبها نافذة Avid والبرنامج تجهّزها، فيصل الخبر إلى كليهما */
 function makeProxy(job, file, out, wc) {
   const tmp = out + '.part.mp4';
   const args = ['-hide_banner', '-nostdin', '-y', '-i', file, '-map', '0:v:0?', '-map', '0:a:0?', '-vf', 'scale=-2:' + (Number(MEDIA.proxyHeight) || 540),
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', tmp];
   let dur = 0, last = -1, done = false;
-  const send = (ch, d) => { try { if (wc && !wc.isDestroyed()) wc.send(ch, Object.assign({ job }, d)); } catch (e) {} };
+  JOB_TO.set(job, new Set([wc]));
+  const send = (ch, d) => { for (const to of JOB_TO.get(job) || []) { try { if (to && !to.isDestroyed()) to.send(ch, Object.assign({ job }, d)); } catch (e) {} } if (ch !== 'tf-media-progress') JOB_TO.delete(job); };
   const fail = (why) => { if (done) return; done = true; JOBS.delete(job); try { fs.unlinkSync(tmp); } catch (e) {} send('tf-media-failed', { error: why }); };
   let ff;
   try { ff = spawn(ffmpegPath(), args, { windowsHide: true }); } catch (e) { fail('no_ffmpeg'); return; }
@@ -2102,8 +2268,8 @@ function proxySweep() {
     for (const n of fs.readdirSync(dir)) { const f = path.join(dir, n); try { if (Date.now() - fs.statSync(f).mtimeMs > 7 * 864e5) fs.unlinkSync(f); } catch (e) {} }
   } catch (e) {}
 }
-ipcMain.handle('tf-media-open', async (ev, o) => {
-  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+ipcMain.handle('tf-media-open', async (ev, o) => fromApp(ev) ? mediaOpen(ev.sender, o) : { ok: false, error: 'origin' });
+async function mediaOpen(wc, o) {
   const v = String((o && o.path) || '').trim();
   if (!PATH_OK.test(v)) return { ok: false, error: 'bad_path' };
   let hit;
@@ -2117,12 +2283,12 @@ ipcMain.handle('tf-media-open', async (ev, o) => {
   const key = crypto.createHash('sha1').update(hit.file + '|' + hit.st.size + '|' + hit.st.mtimeMs).digest('hex').slice(0, 24);
   const out = path.join(PROXY_DIR(), key + '.mp4');
   try { if (fs.statSync(out).size > 0) return { ok: true, url: tokenFor(out, 'video/mp4'), kind: 'video', proxy: true, name }; } catch (e) {}
-  if (JOBS.has(key)) return { ok: true, pending: true, job: key, name };
+  if (JOBS.has(key)) { const to = JOB_TO.get(key); if (to) to.add(wc); return { ok: true, pending: true, job: key, name }; }
   if (JOBS.size >= 2) return { ok: false, error: 'busy' };
   try { fs.mkdirSync(PROXY_DIR(), { recursive: true }); } catch (e) {}
-  makeProxy(key, hit.file, out, ev.sender);
+  makeProxy(key, hit.file, out, wc);
   return { ok: true, pending: true, job: key, name };
-});
+}
 
 /* ⑤ إلى Avid: نسخٌ باسمٍ مؤقّت (.tfpart) ثمّ مطابقة الحجم ثمّ إعادة التسمية — لا يلتقط Avid نصف ملفّ */
 ipcMain.handle('tf-avid-send', async (ev, o) => {
@@ -2205,18 +2371,38 @@ ipcMain.handle('tf-fs-list', async (ev, p) => {
   while (DRAG_OK.size > 2000) DRAG_OK.delete(DRAG_OK.keys().next().value);
   return { ok: true, dir, files, more: out.length > 200 };
 });
-ipcMain.on('tf-drag-out', (ev, p) => {
-  if (!fromApp(ev)) return;
-  const v = String(p || '').trim(), d = DRAG_OK.get(v);
-  if (!d || d.exp < Date.now() || !PATH_OK.test(v)) return;
+ipcMain.on('tf-drag-out', (ev, p) => { if (fromApp(ev)) dragFiles(ev.sender, [p]); });
+/* 1.9.33 (v2267) — ملفٌّ أو أكثر بسحبةٍ واحدة. ما لم يُسمح به لا يُسحب، ويُعاد كم سُحب */
+function dragFiles(wc, list) {
+  const now = Date.now(), L = (Array.isArray(list) ? list : []).slice(0, 120).map((p) => String(p || '').trim()).filter((v) => { const x = DRAG_OK.get(v); return !!x && x.exp >= now && PATH_OK.test(v); });
+  if (!L.length) return 0;
+  const v = L[0], d = DRAG_OK.get(v);
   let icon = null;
   try {
     const mime = PLAY_EXT[extOf(v)] || '';
     if (/^image\//.test(mime) && d.size <= 8 * 1048576) { const t = nativeImage.createFromPath(v); if (t && !t.isEmpty()) icon = t.resize({ width: 96 }); }
   } catch (e) {}
   if (!icon) { try { const a = nativeImage.createFromPath(ICON); if (a && !a.isEmpty()) icon = a.resize({ width: 64 }); } catch (e) {} }
-  try { if (icon) ev.sender.startDrag({ file: v, icon }); } catch (e) {}
-});
+  if (!icon) return 0;
+  try { wc.startDrag(L.length > 1 ? { file: v, files: L, icon } : { file: v, icon }); return L.length; } catch (e) { return 0; }
+}
+/* 1.9.33 (v2267) — نافذة Avid: أين هذه الملفّات الآن؟ المسارات المكتوبة في الطلب وحدها (١٢٠)، لا مجلّدٌ يُقرأ ولا ملفٌّ يُفتح.
+   ما وُجد منها صورةً أو فيديو أو صوتاً يُسمح بسحبه ساعتين. والمشاركة التي لا تجيب لا تُسأل مرّةً لكلّ ملفّ */
+const shareOf = (p) => (/^\\\\[^\\/]+[\\/][^\\/]+|^[a-zA-Z]:/.exec(p) || [p.split('/').slice(0, 3).join('/')])[0].toLowerCase();
+async function filesAt(list) {
+  const L = [...new Set((Array.isArray(list) ? list : []).slice(0, 120).map((p) => String(p || '').trim()))].filter((p) => PATH_OK.test(p)), down = new Set(), now = Date.now();
+  for (const [k, d] of DRAG_OK) if (d.exp < now) DRAG_OK.delete(k);
+  return stPool(L, 6, async (p) => {
+    const sh = shareOf(p), seq = /#{3,}/.exec(path.win32.basename(p)); if (down.has(sh)) return { p, ok: false, error: 'timeout' };
+    try {
+      if (seq) { const X = PX(p), B = X.basename(p), a = B.slice(0, seq.index), z = B.slice(seq.index + seq[0].length), n = (await within(fs.promises.readdir(X.dirname(p)), 6000)).filter((f) => f.startsWith(a) && f.endsWith(z) && /^\d+$/.test(f.slice(a.length, f.length - z.length))).length; return n ? { p, ok: true, seq: n, kind: '' } : { p, ok: false, error: 'not_found' }; }
+      const s = await within(fs.promises.stat(p), 6000); if (s.isDirectory()) return { p, ok: true, dir: true, kind: '' };
+      const x = extOf(p), mime = PLAY_EXT[x] || '', kind = !s.isFile() || !isGal(p) ? '' : (/^image\//.test(mime) || GAL_IMG.includes(x)) ? 'image' : (/^audio\//.test(mime) || GAL_AUD.includes(x)) ? 'audio' : 'video';
+      if (kind) DRAG_OK.set(p, { exp: now + 2 * 3600e3, size: s.size });
+      return { p, ok: true, size: s.size, kind, see: !!kind && isMedia(p), ext: x, thumb: /^image\//.test(mime) && s.size <= 40 * 1048576 ? thumbFor(p, mime) : '' };
+    } catch (e) { const error = errOf(e); if (error === 'timeout') down.add(sh); return { p, ok: false, error }; }
+  });
+}
 
 /* ═══════════════════════════════════════════════════════════════════
    الغلاف 1.6.0 (v661) — جهاز المحطّة: الذكاء المحلّيّ (Ollama) والتفريغ (whisper.cpp)
@@ -3098,7 +3284,7 @@ ipcMain.handle('tf-asr-get', async (ev, o) => {
 });
 
 /* ③ صفحتا الانقطاع والتعطّل: بلغتين، ما حدث وما يُفعل، ومحاولةٌ وحدها كلّ ١٥ ثانية وحين تعود الشبكة */
-function offlineHTML(kind, target, code, desc) {
+function offlineHTML(kind, target, code, desc, bar) {   /* bar: نافذةٌ بلا إطار (Avid): تُسحب من أعلاها وتُغلق منه (v2267) */
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const crash = kind === 'crash';
   /* 1.9.29 (v2153) — محمد: «الأرقام عندي ما بدي ياها عربي… حاططها لاتيني». كان «١٥» ثابتاً في السطر العربيّ والعدّاد لاتينيّاً بجانبه.
@@ -3110,7 +3296,7 @@ function offlineHTML(kind, target, code, desc) {
     : { ar: 'لا اتّصال بخادم TakeFlow', en: 'No connection to the TakeFlow server', arD: 'تأكّد من الشبكة أو الإنترنت. نحاول وحدنا كلّ ' + arD(15) + ' ثانية.', enD: 'Check the network or internet. We retry on our own every 15 seconds.' };
   const tgt = esc(target), auto = crash ? '' : `const L=${latn ? 'true' : 'false'},D=x=>L?String(x):String(x).replace(/\\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d]);let n=15;const s=document.getElementById('n'),e=document.getElementById('ne');setInterval(()=>{n--;if(n<=0){location.href=T;}else{if(s)s.textContent=D(n);if(e)e.textContent=n;}},1000);addEventListener('online',()=>{location.href=T;});`;
   return 'data:text/html;charset=utf-8,' + encodeURIComponent(`<!doctype html><html dir="rtl" lang="ar"><meta charset="utf-8"><title>TakeFlow</title>
-<body style="font-family:system-ui,'Segoe UI',Tahoma,sans-serif;background:#0a0e1a;color:#eef1f7;display:grid;place-items:center;min-height:100vh;margin:0">
+<body style="font-family:system-ui,'Segoe UI',Tahoma,sans-serif;background:#0a0e1a;color:#eef1f7;display:grid;place-items:center;min-height:100vh;margin:0">${bar ? `<div style="position:fixed;inset:0 0 auto;height:40px;display:flex;align-items:center;justify-content:flex-end;padding:0 8px;-webkit-app-region:drag"><button aria-label="أغلق · Close" title="أغلق · Close" onclick="tfHost.call('close')" style="-webkit-app-region:no-drag;font:inherit;font-size:20px;width:34px;height:34px;border:0;border-radius:8px;background:none;color:inherit;cursor:pointer">×</button></div>` : ''}
 <main data-tf-offline="${crash ? 'crash' : 'net'}" style="max-width:520px;padding:24px;text-align:center;line-height:1.8">
 <h1 style="font-size:20px;margin:0 0 6px">${T.ar}</h1><p style="margin:0;opacity:.85">${T.arD}</p>
 <p lang="en" dir="ltr" style="margin:10px 0 0;opacity:.75">${T.en} — ${T.enD}</p>

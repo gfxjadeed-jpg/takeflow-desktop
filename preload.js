@@ -78,8 +78,14 @@ contextBridge.exposeInMainWorld('tfDesktop', {
     names: Array.isArray(o && o.names) ? o.names.slice(0, 200).map((x) => String(x).slice(0, 400)) : [] }),   /* 1.9.32 (v2254) — مجلّد البثّ: قراءةٌ فقط */
   /* 1.9.32 (v2253) — مواد الطلب: الملفّ الذي سحبه المستخدم أو اختاره يُعطى نفسه، ومساره يُعرف هنا ويذهب إلى main وحده — الصفحة تأخذ رمزاً */
   matAdd: (file) => { let p = ''; try { p = webUtils.getPathForFile(file); } catch (e) {} return p ? ipcRenderer.invoke('tf-mat', { op: 'add', path: p }) : Promise.resolve({ ok: false, error: 'no_path' }); },
+  /* 1.9.33 (v2264) — لوحة After Effects على هذا الكمبيوتر: الحال · التركيب · الإزالة · جواب ما تسأل عنه اللوحة */
+  ae: (o) => ipcRenderer.invoke('tf-ae', { op: ['state', 'set', 'drop', 'say'].includes(o && o.op) ? o.op : '', hand: !!(o && o.hand === true), id: Number(o && o.id) || 0,
+    data: { name: String((o && o.data && o.data.name) || '').slice(0, 80), name_en: String((o && o.data && o.data.name_en) || '').slice(0, 80), pass: String((o && o.data && o.data.pass) || '').slice(0, 200), error: String((o && o.data && o.data.error) || '').slice(0, 40) } }),
   mat: (o) => ipcRenderer.invoke('tf-mat', { op: ['gen', 'put', 'state', 'ack', 'drop', 'again'].includes(o && o.op) ? o.op : '', root: String((o && o.root) || '').slice(0, 300), own: String((o && o.own) || '').slice(0, 80), rel: String((o && o.rel) || '').slice(0, 160), req: String((o && o.req) || '').slice(0, 40), id: String((o && o.id) || '').slice(0, 20),
     items: Array.isArray(o && o.items) ? o.items.slice(0, 40).map((x) => ({ t: String((x && x.t) || '').slice(0, 40), id: String((x && x.id) || '').slice(0, 20), p: String((x && x.p) || '').slice(0, 5), k: String((x && x.k) || '').slice(0, 6) })) : [] }),
+  /* 1.9.33 (v2261) — مواد من الخارج: كمبيوتر المحطّة ينزّلها إلى مجلّد الطلب ويفحصها */
+  out: (o) => { const S = (k, n) => String((o && o[k]) || '').slice(0, n), F = o && o.from; return ipcRenderer.invoke('tf-out', { op: ['state', 'get', 'land', 'stop', 'hold', 'ack'].includes(o && o.op) ? o.op : '', on: o && typeof o.on === 'boolean' ? o.on : null, id: S('id', 40), root: S('root', 300), rel: S('rel', 160), own: !!(o && o.own === true),
+    z: Number((o && o.z) || 0), x: S('x', 6), p: S('p', 5), w: S('w', 24), src: S('src', 5), url: S('url', 2000), from: F && typeof F === 'object' ? { dir: String(F.dir || '').slice(0, 120), f: String(F.f || '').slice(0, 200) } : null, ids: Array.isArray(o && o.ids) ? o.ids.slice(0, 60).map((x) => String(x).slice(0, 40)) : [] }); },
   pick: (k) => ipcRenderer.invoke('tf-desk-pick', String(k || '')),
   fsAuto: (o) => ipcRenderer.invoke('tf-fs-auto', { show: String((o && o.show) || ''), title: String((o && o.title) || ''), ref: String((o && o.ref) || ''), role: String((o && o.role) || ''), day: String((o && o.day) || '') }),   /* 1.9.7 — ويوم البثّ */
   fsCheck: (p) => ipcRenderer.invoke('tf-fs-check', String(p || '')),
@@ -112,6 +118,8 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   asr: (o) => ipcRenderer.invoke('tf-asr', { op: String((o && o.op) || ''), lang: String((o && o.lang) || ''), bytes: o && o.bytes, name: String((o && o.name) || '').slice(0, 140) }),   /* 1.9.0 name */
   asrPick: (k) => ipcRenderer.invoke('tf-asr-pick', String(k || '')),
   sys: () => ipcRenderer.invoke('tf-sys'),
+  /* 1.9.33 (v2267) — نافذة TakeFlow فوق Avid: افتحها (على طلبٍ إن ذُكر) · حالها · هل شغّلها الأدمن · هل تُفتح مع تشغيل البرنامج. جسرها هي في preload-avid.js */
+  avidWin: (o) => ipcRenderer.invoke('tf-avid-win', { op: ['open', 'state', 'on', 'auto'].includes(o && o.op) ? o.op : '', rid: String((o && o.rid) || '').slice(0, 40), on: !!(o && o.on === true) }),
   fsList: (p) => ipcRenderer.invoke('tf-fs-list', String(p || '')),   /* 1.9.3 (v742) — مجلّد الجرافيك: ملفّاته بمعايناتها */
   dragOut: (p) => ipcRenderer.send('tf-drag-out', String(p || '')),     /* 1.9.3 — السحب إلى Avid: يُنادى من dragstart نفسه */
   cred: (o) => ipcRenderer.invoke('tf-cred', { op: String((o && o.op) || ''), u: String((o && o.u) || '').slice(0, 64), p: String((o && o.p) || '').slice(0, 256) }),   /* 1.9.2 (v735) — تذكّر الدخول مشفّراً بمفتاح النظام */
@@ -150,7 +158,7 @@ contextBridge.exposeInMainWorld('tfDesktop', {
     if ((ch === 'tf-splash-login' || ch === 'tf-splash-lang') && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }   /* 1.9.10 — واللغة من شاشة البداية */   /* v936 — الدخول من شاشة البداية */
     if ((ch === 'tf-inews-rundown' || ch === 'tf-inews-step') && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }
     if (ch === 'tf-asr-get-progress' && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }   /* 1.9.28 (v2150) — تقدّم تنزيل whisper.cpp: قناةٌ باسمها   /* 1.9.6 (v752) — لقطة iNews: القناة التاسعة باسمها */
-    if (!['tf-fs-arrived', 'tf-media-progress', 'tf-media-ready', 'tf-media-failed', 'tf-avid-progress', 'tf-update-state', 'tf-agent-file', 'tf-llm-pull', 'tf-mat', 'tf-idle'].includes(ch) || typeof cb !== 'function') return false;
+    if (!['tf-fs-arrived', 'tf-media-progress', 'tf-media-ready', 'tf-media-failed', 'tf-avid-progress', 'tf-update-state', 'tf-agent-file', 'tf-llm-pull', 'tf-mat', 'tf-idle', 'tf-ae'].includes(ch) || typeof cb !== 'function') return false;
     ipcRenderer.on(ch, (e, d) => cb(d));
     return true;
   },

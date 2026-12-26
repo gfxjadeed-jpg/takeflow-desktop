@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- TakeFlow Tv - تصميم وتطوير محمد قندقلي
+     v2263 — إضافة After Effects: إطارٌ لصفحة TakeFlow (panel.html) من موقع المحطّة، وخلفه host.js. لا عمل هنا ولا كلمة مرور. -->
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>TakeFlow</title>
+<style>
+  * { box-sizing: border-box; } html, body { height: 100%; margin: 0; } body { background: #232323; color: #e4e4e4; font: 500 13px/1.7 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, sans-serif; overflow: clip; }
+  iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; visibility: hidden; } .on iframe { visibility: visible; } .on #say { display: none; }
+  #say { position: relative; z-index: 1; display: grid; gap: 12px; align-content: center; justify-items: center; text-align: center; min-height: 100%; padding: 24px; } #say b { font-size: 15px; color: #fff; } #say p { margin: 0; color: #a9a9a9; max-width: 36ch; }
+  button { font: inherit; font-weight: 600; min-height: 36px; padding: 3px 16px; border: 1px solid #4a9bf5; border-radius: 7px; background: #4a9bf5; color: #071524; cursor: pointer; } input { font: inherit; width: min(100%, 300px); min-height: 38px; padding: 4px 11px; border: 1px solid #3d3d3d; border-radius: 7px; background: #191919; color: #fff; }
+  form { display: grid; gap: 10px; justify-items: center; width: 100%; } :focus-visible { outline: 2px solid #4a9bf5; outline-offset: 2px; }
+  .ld { width: 26px; height: 26px; border-radius: 99px; border: 3px solid #3d3d3d; border-top-color: #4a9bf5; animation: ld 1s linear infinite; } @keyframes ld { to { transform: rotate(1turn); } }
+</style>
+</head>
+<body>
+<div id="say" role="status"></div>
+<script src="host.js"></script>
+</body>
+</html>

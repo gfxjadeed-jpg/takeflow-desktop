@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- TakeFlow Tv - Mohammed Kundkly. The After Effects panel (v2263).
+     RequiredRuntime is a minimum: 11.0 opens in the CEP 12 that ships with After Effects 25 and in later ones.
+     Without mixed-context, Node is reached through cep_node only, by host.js: the TakeFlow page inside the frame never gets it. -->
+<ExtensionManifest Version="7.0" ExtensionBundleId="tv.takeflow.ae" ExtensionBundleVersion="1.0.0" ExtensionBundleName="TakeFlow" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <ExtensionList>
+    <Extension Id="tv.takeflow.ae.panel" Version="1.0.0"/>
+  </ExtensionList>
+  <ExecutionEnvironment>
+    <HostList>
+      <Host Name="AEFT" Version="[25.0,99.9]"/>
+    </HostList>
+    <LocaleList>
+      <Locale Code="All"/>
+    </LocaleList>
+    <RequiredRuntimeList>
+      <RequiredRuntime Name="CSXS" Version="11.0"/>
+    </RequiredRuntimeList>
+  </ExecutionEnvironment>
+  <DispatchInfoList>
+    <Extension Id="tv.takeflow.ae.panel">
+      <DispatchInfo>
+        <Resources>
+          <MainPath>./index.html</MainPath>
+          <ScriptPath>./jsx/takeflow.jsx</ScriptPath>
+          <CEFCommandLine>
+            <Parameter>--enable-nodejs</Parameter>
+            <Parameter>--enable-media-stream</Parameter>
+          </CEFCommandLine>
+        </Resources>
+        <Lifecycle>
+          <AutoVisible>true</AutoVisible>
+        </Lifecycle>
+        <UI>
+          <Type>Panel</Type>
+          <Menu>TakeFlow</Menu>
+          <Geometry>
+            <Size><Height>760</Height><Width>384</Width></Size>
+            <MinSize><Height>360</Height><Width>300</Width></MinSize>
+            <MaxSize><Height>4000</Height><Width>1200</Width></MaxSize>
+          </Geometry>
+          <Icons/>
+        </UI>
+      </DispatchInfo>
+    </Extension>
+  </DispatchInfoList>
+</ExtensionManifest>
