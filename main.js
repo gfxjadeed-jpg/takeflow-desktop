@@ -541,7 +541,7 @@ else {
    فمن عبث بإعدادات المحطة لا يستطيع أن يدفع برنامجاً غريباً إلى أجهزة الغرفة. */
 let UPD = { state: 'idle', version: '', percent: 0, error: '', at: 0, configured: false, updater: null, feed: '', wired: false, ready: Promise.resolve(), via: '' };
 function updSend() { try { if (win && !win.isDestroyed()) win.webContents.send('tf-update-state', updState()); } catch (e) {} }
-function updState() { return { state: UPD.state, version: UPD.version, percent: UPD.percent, error: UPD.error, at: UPD.at, configured: UPD.configured, current: app.getVersion(), feed: UPD.feed }; }
+function updState() { return { state: UPD.state, version: UPD.version, percent: UPD.percent, got: UPD.got || 0, total: UPD.total || 0, error: UPD.error, at: UPD.at, configured: UPD.configured, current: app.getVersion(), feed: UPD.feed }; }
 /* 1.4.2 — المصدر من قائمةٍ ثابتة في التطبيق لا من الصفحة: كان يُقبل أيّ مستودعٍ على GitHub وأيّ مشروعٍ على Supabase —
    فمن يصل إلى إعدادات المحطّة (أو إلى صفحتها بثغرة) يدفع مثبّتاً من حسابه إلى كلّ أجهزة الغرفة، وelectron-updater
    يتحقّق من بصمة latest.yml القادم من المصدر نفسه. الآن: مستودع TakeFlow وحده، وتخزين مشروع المحطة المعروف وحده
@@ -585,7 +585,7 @@ function updWire() {
     autoUpdater.on('checking-for-update', () => { UPD.state = 'checking'; UPD.error = ''; updSend(); });
     autoUpdater.on('update-available', (i) => { UPD.state = 'downloading'; UPD.version = String((i && i.version) || ''); UPD.percent = 0; updSend(); });
     autoUpdater.on('update-not-available', () => { UPD.state = 'none'; UPD.at = Date.now(); updSend(); });
-    autoUpdater.on('download-progress', (p) => { UPD.state = 'downloading'; UPD.percent = Math.round((p && p.percent) || 0); updSend(); });
+    autoUpdater.on('download-progress', (p) => { UPD.state = 'downloading'; UPD.percent = Math.round((p && p.percent) || 0); UPD.got = Number(p && p.transferred) || 0; UPD.total = Number(p && p.total) || 0; updSend(); });
     autoUpdater.on('update-downloaded', (i) => { UPD.state = 'ready'; UPD.version = String((i && i.version) || UPD.version); UPD.percent = 100; updSend(); });
     autoUpdater.on('error', (e) => { UPD.state = 'error'; UPD.error = String((e && e.message) || e || '').slice(0, 200); updSend(); });
     UPD.updater = autoUpdater; UPD.wired = true;
@@ -1956,7 +1956,7 @@ ipcMain.handle('tf-play', async (ev, o) => {
    · get هذا الملفّ مطلوب (أو عنوانٌ جديد له) · state أين وصل كلّ واحد، وهي نبضة الصفحة: توقّفت دقيقتين ونصفاً؟ يتوقّف التنزيل · land كلّ شيءٍ تمام، خذ اسمك · stop أُزيل: لا يُكتب · hold ينزّله الآخر · ack قالته الصفحة للقاعدة
    · انقطع النت أو أُطفئ الجهاز: ما نزل يبقى في .tf-….part بجانب مكانه، ويكمل من حيث توقّف، ولو أكمله الجهاز الاحتياطيّ.
    · لا يأخذ اسمه في المجلّد إلّا وحجمه كاملٌ ويُفتح. ولا يُمحى هنا إلّا ملفّ .part الذي كتبته هذه الدوالّ. */
-const OUT_REL = /^OUTSIDE[\\/]\d{6}_[a-z0-9-]{1,24}_[A-Z0-9]{3}$/, OUT_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/, OUT_URL = /^https:\/\/[^/?#\s@]+\/storage\/v1\/object\/sign\/outside\/\S+$/;
+const OUT_REL = /^OUTSIDE[\\/]\d{6}_[a-z0-9-]{1,24}_[A-Z0-9]{3}$/, OUT_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/, OUT_URL = /^https:\/\/(?:[^/?#\s@]+\/storage\/v1\/object\/sign\/outside\/\S+|[0-9a-f]{32}(?:\.eu|\.fedramp)?\.r2\.cloudflarestorage\.com\/[a-z0-9-]+\/outside\/\S+[?&]X-Amz-Signature=[0-9a-f]{64})$/;   /* 1.9.34 (v2286) — أو رابطٌ موقّع من المخزن الثاني */
 const OUT = { q: null, ac: new Map(), beat: 0, t: null, wait: [2000, 5000, 10000, 20000, 30000], idle: 60000, off: 60000, dead: 150000 }, OUT_FILE = () => path.join(app.getPath('userData'), 'out-queue.json');
 const outLoad = () => { if (!OUT.q) { try { OUT.q = JSON.parse(fs.readFileSync(OUT_FILE(), 'utf8')).filter((x) => x && outGood(x)); } catch (e) { OUT.q = []; } OUT.q.forEach((x) => { if (x.st !== 'ok') x.st = 'part'; }); } return OUT.q; };   /* بعد التشغيل: القاعدة تقول ما بقي مطلوباً */
 const outSave = () => { try { fs.writeFileSync(OUT_FILE(), JSON.stringify(OUT.q.map((x) => Object.assign({}, x, { url: undefined, back: undefined })))); } catch (e) {} };
@@ -2039,7 +2039,7 @@ ipcMain.handle('tf-out', async (ev, o) => {
   const op = String((o && o.op) || ''), Q = outLoad(), id = String((o && o.id) || ''), x = Q.find((q) => q.id === id);
   if (op === 'state') {   /* on: هذا الجهاز هو العامل الآن. لا؟ يتوقّف كلّ شيء، وما نزل يبقى للآخر */
     if (o.on === true) { OUT.beat = Date.now(); outRun(); } else if (o.on === false) { OUT.beat = 0; clearTimeout(OUT.t); for (const q of Q) { const a = OUT.ac.get(q.id); if (a) a.abort(); else if (!/^(ok|bad)$/.test(q.st)) q.st = 'part'; } }
-    return { ok: true, list: Q.map(outSay) };
+    return { ok: true, r2: true, list: Q.map(outSay) };   /* r2: يفهم روابط المخزن الثاني، فتعرف القاعدة أنّه ينزّل منه */
   }
   if (op === 'get') {
     const j = { id, root: stRoot(o.root), rel: String(o.rel || ''), own: o.own === true, z: Number(o.z), x: String(o.x || ''), p: /^P\d{2,3}$/.test(o.p) ? o.p : '', w: /^[a-z0-9-]{1,24}$/.test(o.w) ? o.w : '', src: o.src === 'TEAM' ? 'TEAM' : 'OUT' }, F = o.from && typeof o.from === 'object' ? { dir: String(o.from.dir || ''), f: String(o.from.f || '') } : null;
@@ -2061,7 +2061,7 @@ ipcMain.handle('tf-out', async (ev, o) => {
   return { ok: false, error: 'bad_op' };
 });
 ipcMain.handle('tf-desk-caps', (ev) => fromApp(ev)
-  ? { v: '1.9.33', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, pinGlass: true, idle: true, station: true, mat: true, play: true, aeSet: true, avidWin: true, inews2: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true, out: true }
+  ? { v: '1.9.34', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, pinGlass: true, idle: true, station: true, mat: true, play: true, aeSet: true, avidWin: true, inews2: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true, out: true }
   : {});
 /* 1.9.1 (v715) — «أعد التسمية» من تقرير الاستلام: في المجلّد نفسه وحده داخل جذر المصدر · اسمٌ آمن بلا مسار ولا امتدادٍ آخر ·
    لا يكتب فوق ملفٍّ موجود. الوكيل يرى الاسم الجديد في دورته التالية فيستلمه بقاعدته. */

@@ -1,7 +1,7 @@
 {
   "name": "takeflow-desktop",
   "productName": "TakeFlow TV",
-  "version": "1.9.33",
+  "version": "1.9.34",
   "description": "TakeFlow TV — تطبيق سطح المكتب (غلافٌ خفيف للموقع: التحديثات تصل من الويب فوراً). TakeFlow Tv - تصميم وتطوير محمد قندقلي",
   "author": "Mohammed Kundkly",
   "license": "UNLICENSED",
@@ -79,7 +79,7 @@
     "nsis": {
       "oneClick": false,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
+      "allowToChangeInstallationDirectory": false,
       "createDesktopShortcut": true,
       "shortcutName": "TakeFlow TV",
       "language": "1025",
