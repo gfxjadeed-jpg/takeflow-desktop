@@ -550,7 +550,7 @@ function updState() { return { state: UPD.state, version: UPD.version, percent: 
    فمن يصل إلى إعدادات المحطّة (أو إلى صفحتها بثغرة) يدفع مثبّتاً من حسابه إلى كلّ أجهزة الغرفة، وelectron-updater
    يتحقّق من بصمة latest.yml القادم من المصدر نفسه. الآن: مستودع TakeFlow وحده، وتخزين مشروع المحطة المعروف وحده
    (مجلّد desktop-releases) — ومن يريد غيرهما يكتبه صاحب الجهاز في config.json (updates.allowRepos · updates.allowHosts). */
-const UPD_REPOS = ['gfxjadeed-jpg/takeflow-desktop', 'takeflowtv/takeflow-desktop'];   /* 1.9.19 (v1371) — المستودع ينتقل إلى المؤسّسة takeflowtv: يُقبل المكانان فلا تتوقّف المحطّات أثناء النقل */
+const UPD_REPOS = ['takeflowtv/takeflow-desktop'];   /* 1.9.36 (v2384) — المؤسّسة وحدها: اسم الحساب القديم قد يأخذه غيرنا بعد تغييره */
 const UPD_SB = ['iktjfdwqatlamqmqvefq.supabase.co'];
 function feedOk(u) {
   let x; try { x = new URL(String(u || '')); } catch (e) { return false; }
@@ -605,6 +605,8 @@ function updaterInit() {
   else if (u.feed && feedOk(u.feed)) feed = { provider: 'generic', url: String(u.feed) };
   else if (u.provider === 'generic' && feedOk(u.url)) feed = { provider: 'generic', url: String(u.url) };
   else if (u.provider !== 'generic' && u.owner && u.repo && feedOk('https://github.com/' + u.owner + '/' + u.repo)) feed = { provider: 'github', owner: String(u.owner), repo: String(u.repo) };
+  /* 1.9.36 (v2384) — إعدادٌ محفوظ في الجهاز من نسخةٍ أقدم يحمل المستودع القديم (المصدر والمالك معاً): كان يبقى بلا مصدر. الآن: المستودع الرسميّ */
+  if (!feed && u.provider !== 'generic') { const [o, r] = UPD_REPOS[0].split('/'); feed = { provider: 'github', owner: o, repo: r }; }
   if (!feed) { UPD.configured = false; return; }
   if (!updWire()) { UPD.configured = false; return; }
   try {
@@ -2113,7 +2115,7 @@ ipcMain.handle('tf-out', async (ev, o) => {
   return { ok: false, error: 'bad_op' };
 });
 ipcMain.handle('tf-desk-caps', (ev) => fromApp(ev)
-  ? { v: '1.9.35', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, inmeLive: true, newsPage: true, sizes: true, pinGlass: true, idle: true, station: true, mat: true, play: true, aeSet: true, avidWin: true, inews2: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true, out: true }
+  ? { v: '1.9.36', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, inmeLive: true, newsPage: true, sizes: true, pinGlass: true, idle: true, station: true, mat: true, play: true, aeSet: true, avidWin: true, inews2: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true, out: true }
   : {});
 /* 1.9.1 (v715) — «أعد التسمية» من تقرير الاستلام: في المجلّد نفسه وحده داخل جذر المصدر · اسمٌ آمن بلا مسار ولا امتدادٍ آخر ·
    لا يكتب فوق ملفٍّ موجود. الوكيل يرى الاسم الجديد في دورته التالية فيستلمه بقاعدته. */
