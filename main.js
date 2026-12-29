@@ -201,6 +201,10 @@ function createWindow() {
     }
   });
   win.on('focus', () => { try { win.flashFrame(false); } catch (e) {} });
+  /* 1.9.35 (v2351) — القراءة بحساب المحرّر تعيش مع نافذته: أُغلقت (ولو بقيت الأيقونة بجانب الساعة) تقف فوراً، وفُتحت تعود. وصفحةٌ جديدة تبدأ من جديد */
+  win.on('hide', () => inlivePause(true));
+  win.on('show', () => inlivePause(false));
+  win.webContents.on('did-start-navigation', (ev, url, same, main) => { const d = ev && typeof ev.isMainFrame === 'boolean' ? ev : { isMainFrame: main, isSameDocument: same }; if (d.isMainFrame && !d.isSameDocument) inliveStop(); });
   /* الروابط: داخل التطبيق لموقع المحطة، ونافذةٌ منبثقة لربط البريد، والباقي في المتصفّح */
   win.webContents.setWindowOpenHandler(({ url, frameName }) => {
     /* 1.9.0 — «النصّ فوق البرامج»: نافذةٌ فارغة باسمها وحده (tf-pin.js يكتب فيها) تبقى فوق البرامج.
@@ -1510,7 +1514,10 @@ ipcMain.handle('tf-agent-write', async (ev, o) => {
   const dir = String(o.dir || ''), name = seg(String(o.name || ''), 140);
   if (!c || !PATH_OK.test(dir) || !/\.(jpe?g|png)$/i.test(name)) return { ok: false, error: 'bad_path' };
   if (!c.dests.some((d) => agInside(d.path, dir))) return { ok: false, error: 'bad_path' };
-  const bytes = o.bytes;
+  return agPut(dir, name, o.bytes);
+});
+/* الكتابة نفسها للوكيل وللمقاسات: اسمٌ مؤقّت ثمّ الاسم، والنسخة السابقة إلى _old */
+async function agPut(dir, name, bytes) {
   if (!bytes || typeof bytes.byteLength !== 'number' || bytes.byteLength < 16 || bytes.byteLength > AG_MAX) return { ok: false, error: 'bad_data' };
   const dest = PX(dir).join(dir, name), tmp = dest + '.tfpart';
   try {
@@ -1528,6 +1535,51 @@ ipcMain.handle('tf-agent-write', async (ev, o) => {
     await within(fs.promises.rename(tmp, dest), 8000);
     return Object.assign({ ok: true, out: dest }, old ? { old } : {}, oldErr ? { oldErr } : {});
   } catch (e) { try { await fs.promises.unlink(tmp); } catch (x) {} return { ok: false, error: errOf(e) }; }
+}
+/* 1.9.35 (v2332) — تصدير المقاسات إلى مجلّد المشهد مباشرةً. مجلّدٌ لا يعرفه هذا الجهاز بعد: يُسأل صاحبه مرّةً في نافذة النظام
+   («اسمح» يُحفظ في config.json)، أو يختاره بنافذة المجلّدات. ما تقوله الصفحة وحده لا يفتح مجلّداً للكتابة. */
+const szRoots = () => (Array.isArray(CFG.sizeDirs) ? CFG.sizeDirs : []).filter((d) => typeof d === 'string' && PATH_OK.test(d));
+function szKeep(dir) {
+  CFG.sizeDirs = [dir].concat(szRoots().filter((d) => d !== dir)).slice(0, 60);
+  const f = path.join(app.getPath('userData'), 'config.json'); let cur = {};
+  try { cur = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { cur = Object.assign({}, CFG); }
+  cur.sizeDirs = CFG.sizeDirs; try { fs.writeFileSync(f, JSON.stringify(cur, null, 2)); } catch (e) {}
+}
+const szKnown = (dir) => szRoots().some((r) => agInside(r, dir)) || !!(AGENT.cfg && AGENT.cfg.dests.some((d) => agInside(d.path, dir)));
+let szAsk = null;
+ipcMain.handle('tf-sizes-allow', async (ev, d) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  const dir = String(d || ''); if (!PATH_OK.test(dir) || /(^|[\\/])\.\.([\\/]|$)/.test(dir)) return { ok: false, error: 'bad_path' };
+  if (szKnown(dir)) return { ok: true };
+  if (szAsk) return { ok: false, error: 'busy' };
+  try {
+    szAsk = dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, { type: 'question', buttons: ['اسمح', 'ألغِ'], defaultId: 0, cancelId: 1, noLink: true,
+      title: 'TakeFlow TV', message: 'السماح لـTakeFlow بحفظ المقاسات في هذا المجلّد؟', detail: dir + '\n\nيُسأل مرّةً واحدة على هذا الجهاز. والصورة السابقة بالاسم نفسه تنتقل إلى مجلّد _old ولا تُمحى.' });
+    const r = await szAsk; if (!r || r.response !== 0) return { ok: false, error: 'cancelled' };
+    szKeep(dir); return { ok: true };
+  } catch (e) { return { ok: false, error: 'dialog' }; } finally { szAsk = null; }
+});
+ipcMain.handle('tf-sizes-pick', async (ev) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  try {
+    const r = await dialog.showOpenDialog(win && !win.isDestroyed() ? win : undefined, { title: 'أين تُحفظ المقاسات؟', properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, error: 'canceled' };
+    if (!PATH_OK.test(r.filePaths[0])) return { ok: false, error: 'bad_path' };
+    szKeep(r.filePaths[0]); return { ok: true, path: r.filePaths[0] };
+  } catch (e) { return { ok: false, error: 'dialog' }; }
+});
+ipcMain.handle('tf-sizes-write', async (ev, o) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  o = o || {}; const dir = String(o.dir || ''), name = seg(String(o.name || ''), 150);
+  if (!PATH_OK.test(dir) || !/\.(jpe?g|png)$/i.test(name)) return { ok: false, error: 'bad_path' };
+  if (!szKnown(dir)) return { ok: false, error: 'not_allowed' };
+  return agPut(dir, name, o.bytes);
+});
+/* «افتح المجلّد» بعد التصدير: مجلّدٌ كُتب فيه من هنا وحده */
+ipcMain.handle('tf-sizes-open', async (ev, d) => {
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  const dir = String(d || ''); if (!PATH_OK.test(dir) || !szKnown(dir)) return { ok: false, error: 'not_allowed' };
+  try { const st = await within(fs.promises.stat(dir), 6000); if (!st.isDirectory()) return { ok: false, error: 'bad_path' }; const e = await shell.openPath(dir); return e ? { ok: false, error: 'open' } : { ok: true }; } catch (e) { return { ok: false, error: errOf(e) }; }
 });
 async function agExists(f) { try { await within(fs.promises.access(f), 6000); return true; } catch (e) { return false; } }
 /* 1.5.0 — «اختبر»: المصدر يُقرأ · مجلّد اليوم لكلّ مشهد يُقرأ · كلّ وجهةٍ تُكتب (ملفٌّ مؤقّت يُحذف فوراً) — من هذا الجهاز،
@@ -2061,7 +2113,7 @@ ipcMain.handle('tf-out', async (ev, o) => {
   return { ok: false, error: 'bad_op' };
 });
 ipcMain.handle('tf-desk-caps', (ev) => fromApp(ev)
-  ? { v: '1.9.34', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, pinGlass: true, idle: true, station: true, mat: true, play: true, aeSet: true, avidWin: true, inews2: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true, out: true }
+  ? { v: '1.9.35', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, inmeLive: true, newsPage: true, sizes: true, pinGlass: true, idle: true, station: true, mat: true, play: true, aeSet: true, avidWin: true, inews2: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true, out: true }
   : {});
 /* 1.9.1 (v715) — «أعد التسمية» من تقرير الاستلام: في المجلّد نفسه وحده داخل جذر المصدر · اسمٌ آمن بلا مسار ولا امتدادٍ آخر ·
    لا يكتب فوق ملفٍّ موجود. الوكيل يرى الاسم الجديد في دورته التالية فيستلمه بقاعدته. */
@@ -2084,6 +2136,11 @@ ipcMain.handle('tf-agent-rename', async (ev, p, to) => {
    كان البرنامج يفتح about:blank ليطبع، والغلاف يبعث كلّ نافذةٍ غريبةٍ إلى النظام فيقول ويندوز
    «لا تطبيق يفتح about». الآن الصفحة تسلّم المستند نفسه، ونافذةٌ مخفيّة تحوّله PDF وتحفظه
    باسمٍ لا يدهس ملفّاً موجوداً — وإشعارٌ يفتح مكانه. المستند من صفحة المحطة وحدها، وبمهلة. */
+/* 1.9.35 (v2378) — صفحة أخبارٍ بلا RSS: تُقرأ عناوينها في نافذةٍ مخفيّة، بلا خداعٍ ولا تنزيل (desktop/news.js) */
+let nwPg = null;
+const newsPg = () => nwPg || (nwPg = require('./news.js').make({ BrowserWindow, session, lookup: async (h) => (await require('dns').promises.lookup(h, { all: true })).map((x) => x.address),
+  agent: (ua) => (/takeflow/i.test(ua) ? ua : ua + ' TakeFlowTV/' + app.getVersion()), fetch: (u) => { const c = new AbortController(), t = setTimeout(() => c.abort(), 10000); return doorFetch(u, { signal: c.signal, headers: { 'User-Agent': 'TakeFlowTV/' + app.getVersion() } }).finally(() => clearTimeout(t)); } }));
+ipcMain.handle('tf-news', async (ev, o) => (fromApp(ev) ? newsPg().read({ url: String((o && o.url) || '').slice(0, 600), perm: !!(o && o.perm === true) }) : { ok: false, error: 'origin' }));
 ipcMain.handle('tf-print-pdf', async (ev, o) => {
   if (!fromApp(ev)) return { ok: false, error: 'origin' };
   const html = String((o && o.html) || '');
@@ -3111,32 +3168,36 @@ function inmeLoad() {
 }
 function inmeWrite(all) { fs.writeFileSync(INME_FILE(), safeStorage.encryptString(JSON.stringify(all)), { mode: 0o600 }); }
 function inmeGet(acct) { return INME.mem[acct] || inmeLoad()[acct] || null; }
-/* العنوان: ما كتبه المحرّر الآن ← ما حُفظ مع حسابه على هذا الجهاز ← جسر هذا الجهاز إن كان هو الجسر. لا يأتي من إعداد المحطّة (قاعدة v752) */
+/* العنوان: ما كتبه المحرّر الآن ← ما حُفظ مع حسابه على هذا الجهاز ← جسر هذا الجهاز إن كان هو الجسر ← آخر عنوانٍ نجح على هذا الجهاز (v2351: يُكتب مرّةً لكلّ كمبيوتر لا لكلّ محرّر). لا يأتي من إعداد المحطّة (قاعدة v752) */
 function inmeHosts(o, rec) {
   const hs = Array.isArray(o && o.hosts) ? o.hosts.map((h) => String(h || '').trim()).filter(Boolean) : [];
-  const list = (hs.length ? hs : (rec && Array.isArray(rec.hosts) && rec.hosts.length) ? rec.hosts : ((INEWS.cfg && INEWS.cfg.hosts) || [])).slice(0, IN_LIMITS.hosts);
+  const list = (hs.length ? hs : (rec && Array.isArray(rec.hosts) && rec.hosts.length) ? rec.hosts : (INEWS.cfg && (INEWS.cfg.hosts || []).length) ? INEWS.cfg.hosts : (Array.isArray(CFG.inmeHosts) ? CFG.inmeHosts : [])).slice(0, IN_LIMITS.hosts);
   return list.every((h) => IN_HOST.test(h) && inews.parseHost(h)) ? list : null;
 }
 function inmeErr(e) {
   const c = String((e && e.code) || '');
+  if (/^E(530|430|532)$/.test(c) && /already|in use|logged in|too many|maximum/i.test(String((e && e.message) || ''))) return 'in_use';   /* v2351 — الحساب مفتوحٌ في مكانٍ آخر: ليست كلمة سرٍّ خاطئة */
   if (c === 'E530' || c === 'E331' || c === 'E332') return 'wrong_password';
   if (c === 'EHOSTS') return 'no_hosts';
+  if (c === 'E421') return 'full';
   return 'unreachable';
 }
 async function inmeLogin(hosts, user, pw) { const c = await inews.connect({ hosts, user, password: pw }); try { await c.quit(); } catch (e) {} return c.host || ''; }
-function inmeState(acct) { const s = inmeGet(acct); return { ok: true, user: s ? String(s.user) : '', saved: !!(s && !INME.mem[acct]), session: !!INME.mem[acct], at: s ? Number(s.at) || 0 : 0, canStore: credCan(), hosts: inmeHosts({}, s) || [] }; }   /* العنوان ليس سرّاً: يُعاد ليُملأ في النافذة — كلمة المرور لا */
+function inmeState(acct) { const s = inmeGet(acct); return { ok: true, station: !!INEWS.timer, live: !!acct && INLIVE.acct === acct, user: s ? String(s.user) : '', saved: !!(s && !INME.mem[acct]), session: !!INME.mem[acct], at: s ? Number(s.at) || 0 : 0, canStore: credCan(), hosts: inmeHosts({}, s) || [] }; }   /* العنوان ليس سرّاً: يُعاد ليُملأ في النافذة — كلمة المرور لا */
 ipcMain.handle('tf-inews-me', async (ev, o) => {
   if (!fromApp(ev)) return { ok: false, error: 'origin' };
   o = (o && typeof o === 'object') ? o : {};
   const op = String(o.op || ''), acct = String(o.acct || '');
   if (!INME_ACCT.test(acct)) return { ok: false, error: 'bad_acct' };
   if (op === 'state') return inmeState(acct);
+  if (op === 'stop') { if (INLIVE.acct === acct) inliveStop(); if (o.forget === true) delete INME.mem[acct]; return Object.assign(inmeState(acct), { live: false }); }
   if (op === 'clear') {
+    if (INLIVE.acct === acct) inliveStop();
     delete INME.mem[acct];
     try { if (credCan()) { const all = inmeLoad(); delete all[acct]; if (Object.keys(all).length) inmeWrite(all); else fs.rmSync(INME_FILE(), { force: true }); } } catch (e) {}
     return inmeState(acct);
   }
-  const hosts = inmeHosts(o, op === 'read' ? inmeGet(acct) : null);
+  const hosts = inmeHosts(o, op === 'read' || op === 'start' ? inmeGet(acct) : null);
   if (!hosts) return { ok: false, error: 'bad_hosts' };
   if (!hosts.length) return { ok: false, error: 'no_hosts' };
   if (op === 'set') {
@@ -3149,6 +3210,10 @@ ipcMain.handle('tf-inews-me', async (ev, o) => {
     if (o.remember === true && credCan()) {
       try { const all = inmeLoad(); all[acct] = rec; inmeWrite(all); delete INME.mem[acct]; } catch (e) { return { ok: false, error: 'write' }; }
     } else INME.mem[acct] = rec;
+    if (INME.mem[acct]) {
+      try { if (credCan()) { const all = inmeLoad(); if (all[acct]) { delete all[acct]; if (Object.keys(all).length) inmeWrite(all); else fs.rmSync(INME_FILE(), { force: true }); } } } catch (e) { return { ok: false, error: 'write' }; }   /* v2351 — «اسألني كل مرة»: وما حُفظ من قبل يُمحى */
+    }
+    try { if (JSON.stringify(CFG.inmeHosts || []) !== JSON.stringify(hosts)) agSaveCfg({ inmeHosts: hosts }); } catch (e) {}
     return Object.assign(inmeState(acct), { host });
   }
   if (op === 'read') {
@@ -3163,8 +3228,48 @@ ipcMain.handle('tf-inews-me', async (ev, o) => {
       return Object.assign({ personal: true, user: s.user }, snap);
     } catch (e) { return { ok: false, error: inmeErr(e) }; }
   }
+  if (op === 'start') {
+    if (INEWS.timer) return Object.assign(inmeState(acct), { station: true });   /* هذا هو كمبيوتر المحطّة: يقرأ للجميع أصلاً */
+    if (!inmeGet(acct)) return { ok: false, error: 'no_account' };
+    const v = inValid({ hosts, queues: Array.isArray(o.queues) ? o.queues : [], matField: o.matField }, {});
+    if (v.error) return { ok: false, error: v.error };
+    if (!v.cfg.queues.length) return { ok: false, error: 'no_queues' };
+    inliveStop();
+    Object.assign(INLIVE, { acct, hosts, queues: v.cfg.queues, matField: v.cfg.matField, body: o.body === true, fail: 0 });
+    inliveTick(INLIVE.seq).catch(() => {});
+    return Object.assign(inmeState(acct), { live: true });
+  }
   return { ok: false, error: 'op' };
 });
+/* ═══ 1.9.35 (v2351) — القراءة بحساب المحرّر ما دام البرنامج مفتوحاً ═══
+   كلّ ١٥ ثانية، وما لم يتغيّر لا يُنزَّل من جديد (cache). انقطعت الشبكة أو امتلأ الخادم: ١٥ ← ٣٠ ← ٦٠ ← ١٢٠ ثانية وتعود وحدها.
+   كلمة السرّ رُفضت: تقف في لحظتها ولا تعيد (الدخول المرفوض كثيراً قد يقفل الحساب)، والصفحة تسأل صاحبها مرّةً واحدة.
+   تقف: خروجٌ من TakeFlow · إغلاق النافذة · صفحةٌ جديدة · إغلاق البرنامج. قراءةٌ وحدها، ولا تُكتب في قاعدة المحطّة. */
+const INLIVE = { acct: '', timer: null, seq: 0, fail: 0, pause: false, cache: new Map(), hosts: [], queues: [], matField: '', body: false };
+const INLIVE_MS = 15000, INLIVE_BACK = [15, 30, 60, 120];
+function inliveSend(d) { try { if (win && !win.isDestroyed()) win.webContents.send('tf-inews-me-live', d); } catch (e) {} }
+function inliveStop() { INLIVE.seq++; if (INLIVE.timer) clearTimeout(INLIVE.timer); INLIVE.timer = null; INLIVE.acct = ''; INLIVE.cache.clear(); }
+function inlivePause(on) {
+  if (INLIVE.pause === !!on) return;
+  INLIVE.pause = !!on; if (!INLIVE.acct) return;
+  INLIVE.seq++; if (INLIVE.timer) clearTimeout(INLIVE.timer); INLIVE.timer = null;
+  if (!on) inliveTick(INLIVE.seq).catch(() => {});
+}
+async function inliveTick(seq) {
+  const L = INLIVE, acct = L.acct, s = acct ? inmeGet(acct) : null;
+  if (!s || seq !== L.seq || L.pause) return;
+  let snap = null, code = '';
+  try {
+    snap = await inews.pollOnce({ hosts: L.hosts, user: s.user, password: s.pw, queues: L.queues, matField: L.matField, cache: L.cache, withBody: L.body });
+    if (!snap.ok && !(snap.results || []).some((r) => r.ok || r.error)) code = inmeErr({ code: snap.code, message: snap.error });
+  } catch (e) { code = inmeErr(e); }
+  if (seq !== L.seq) return;   /* خرج أو أغلق وهي تقرأ: لا يصل شيء */
+  if (code === 'wrong_password') { inliveStop(); inliveSend({ ok: false, acct, error: code, stopped: true }); return; }
+  if (code) L.fail++; else L.fail = 0;
+  inliveSend(code ? { ok: false, acct, error: code } : Object.assign({ personal: true, acct, user: s.user }, snap));
+  L.timer = setTimeout(() => { inliveTick(seq).catch(() => {}); }, code ? INLIVE_BACK[Math.min(L.fail - 1, INLIVE_BACK.length - 1)] * 1000 : INLIVE_MS);
+}
+app.on('before-quit', inliveStop);
 
 /* ② whisper.cpp بضغطة */
 const ASRGET = { busy: false, ctl: null };

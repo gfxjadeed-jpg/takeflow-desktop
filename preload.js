@@ -86,6 +86,7 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   /* 1.9.33 (v2261) — مواد من الخارج: كمبيوتر المحطّة ينزّلها إلى مجلّد الطلب ويفحصها */
   out: (o) => { const S = (k, n) => String((o && o[k]) || '').slice(0, n), F = o && o.from; return ipcRenderer.invoke('tf-out', { op: ['state', 'get', 'land', 'stop', 'hold', 'ack'].includes(o && o.op) ? o.op : '', on: o && typeof o.on === 'boolean' ? o.on : null, id: S('id', 40), root: S('root', 300), rel: S('rel', 160), own: !!(o && o.own === true),
     z: Number((o && o.z) || 0), x: S('x', 6), p: S('p', 5), w: S('w', 24), src: S('src', 5), url: S('url', 2000), from: F && typeof F === 'object' ? { dir: String(F.dir || '').slice(0, 120), f: String(F.f || '').slice(0, 200) } : null, ids: Array.isArray(o && o.ids) ? o.ids.slice(0, 60).map((x) => String(x).slice(0, 40)) : [] }); },
+  news: (o) => ipcRenderer.invoke('tf-news', { url: String((o && o.url) || '').slice(0, 600), perm: !!(o && o.perm === true) }),   /* 1.9.35 (v2378) — عناوين صفحةٍ بلا RSS */
   pick: (k) => ipcRenderer.invoke('tf-desk-pick', String(k || '')),
   fsAuto: (o) => ipcRenderer.invoke('tf-fs-auto', { show: String((o && o.show) || ''), title: String((o && o.title) || ''), ref: String((o && o.ref) || ''), role: String((o && o.role) || ''), day: String((o && o.day) || '') }),   /* 1.9.7 — ويوم البثّ */
   fsCheck: (p) => ipcRenderer.invoke('tf-fs-check', String(p || '')),
@@ -105,6 +106,11 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   agentRead: (p) => ipcRenderer.invoke('tf-agent-read', String(p || '')),   /* 1.3.1 — من جذر المصدر وحده */
   agentWrite: (o) => ipcRenderer.invoke('tf-agent-write', { dir: String((o && o.dir) || ''), name: String((o && o.name) || ''), bytes: o && o.bytes }),   /* 1.3.1 — إلى الوجهات وحدها */
   agentPick: () => ipcRenderer.invoke('tf-agent-pick'),
+  /* 1.9.35 (v2332) — المقاسات إلى مجلّد المشهد مباشرةً: إذنٌ مرّةً في نافذة النظام · اختيار مجلّد · الكتابة · فتحه */
+  sizesAllow: (d) => ipcRenderer.invoke('tf-sizes-allow', String(d || '')),
+  sizesPick: () => ipcRenderer.invoke('tf-sizes-pick'),
+  sizesWrite: (o) => ipcRenderer.invoke('tf-sizes-write', { dir: String((o && o.dir) || ''), name: String((o && o.name) || ''), bytes: o && o.bytes }),
+  sizesOpen: (d) => ipcRenderer.invoke('tf-sizes-open', String(d || '')),
   agentScan: () => ipcRenderer.invoke('tf-agent-scan'),
   agentRename: (p, to) => ipcRenderer.invoke('tf-agent-rename', String(p || ''), String(to || '')),   /* 1.9.1 — الاسم المقترح من تقرير الاستلام */
   agentTest: () => ipcRenderer.invoke('tf-agent-test'),   /* 1.5.0 — «اختبر»: المصدر ومجلّدات اليوم والوجهات من هذا الجهاز */   /* 1.3.2 — أسماء صور اليوم في مجلّدات المشاهد (قراءة وحدها) */
@@ -133,8 +139,8 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   inewsCheck: (o) => ipcRenderer.invoke('tf-inews-check', inewsArg(o)),   /* 1.9.24 (v1800) — فحصٌ شامل */
   /* 1.9.28 (v2150) — حساب iNews للمحرّر على هذا الجهاز: الحالة (بلا كلمة المرور أبداً) · الدخول وحفظه · المسح · القراءة بحسابه */
   inewsMe: (o) => ipcRenderer.invoke('tf-inews-me', Object.assign({ op: String((o && o.op) || '').slice(0, 8), acct: String((o && o.acct) || '').slice(0, 64), remember: !!(o && o.remember === true) },
-    (o && o.user !== undefined) ? { user: String(o.user || '').slice(0, 80) } : {}, (o && o.password !== undefined) ? { password: String(o.password || '').slice(0, 160) } : {},
-    inewsArg({ hosts: o && o.hosts, queues: o && o.queues, matField: o && o.matField }))),
+    (o && o.forget === true) ? { forget: true } : {}, (o && o.user !== undefined) ? { user: String(o.user || '').slice(0, 80) } : {}, (o && o.password !== undefined) ? { password: String(o.password || '').slice(0, 160) } : {},
+    inewsArg({ hosts: o && o.hosts, queues: o && o.queues, matField: o && o.matField, body: o && o.body }))),   /* 1.9.35 (v2351) — start · stop: القراءة بحساب المحرّر ما دام البرنامج مفتوحاً */
   /* 1.9.28 (v2150) — whisper.cpp بضغطة: الحجم قبل التنزيل · التنزيل بالبصمة · الإلغاء · «جرّب التفريغ» */
   asrGet: (o) => ipcRenderer.invoke('tf-asr-get', { op: String((o && o.op) || '').slice(0, 8), what: (o && o.what) === 'bin' ? 'bin' : 'model', model: (o && o.model) === 'small' ? 'small' : 'base' }),
   /* 1.9.14 (v1018) — النسخ الاحتياطيّ اليوميّ إلى مجلّد الأدمن */
@@ -156,6 +162,7 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   },
   on: (ch, cb) => {
     if ((ch === 'tf-splash-login' || ch === 'tf-splash-lang') && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }   /* 1.9.10 — واللغة من شاشة البداية */   /* v936 — الدخول من شاشة البداية */
+    if (ch === 'tf-inews-me-live' && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }   /* 1.9.35 (v2351) */
     if ((ch === 'tf-inews-rundown' || ch === 'tf-inews-step') && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }
     if (ch === 'tf-asr-get-progress' && typeof cb === 'function') { ipcRenderer.on(ch, (e, d) => cb(d)); return true; }   /* 1.9.28 (v2150) — تقدّم تنزيل whisper.cpp: قناةٌ باسمها   /* 1.9.6 (v752) — لقطة iNews: القناة التاسعة باسمها */
     if (!['tf-fs-arrived', 'tf-media-progress', 'tf-media-ready', 'tf-media-failed', 'tf-avid-progress', 'tf-update-state', 'tf-agent-file', 'tf-llm-pull', 'tf-mat', 'tf-idle', 'tf-ae'].includes(ch) || typeof cb !== 'function') return false;
