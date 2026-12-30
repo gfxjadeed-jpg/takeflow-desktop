@@ -12,7 +12,7 @@
    ═════════════════════════════════════════════════════════════════ */
 'use strict';
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
-const SIZE = { w: 412, h: 900, minW: 360, minH: 480, mini: 84, miniW: 300, edge: 12, grip: 80 }, BG = '#1d1e21', RID = /^[0-9a-f-]{36}$/i;
+const SIZE = { w: 412, h: 900, minW: 360, minH: 480, mini: 84, miniW: 300, edge: 12, grip: 80 }, BG = '#111317', RID = /^[0-9a-f-]{36}$/i;
 const num = v => typeof v === 'number' && Number.isFinite(v);
 
 /* أين تُفتح: مكانها المحفوظ إن بقي منه ما يُمسك على شاشةٍ موصولة، وإلّا يمين الشاشة الرئيسيّة */

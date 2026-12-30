@@ -8,6 +8,7 @@
      render  الرندر إلى قرص هذا الجهاز أوّلاً، ثمّ يُقرأ الملفّ: موجودٌ ومكتمل وبمدّته
      place   نسخٌ إلى مجلّد الطلب باسمٍ مؤقّت (~) ثمّ اسمه حين يساوي حجمه حجم الأصل. لا يكتب فوق ملفٍّ أبداً
      pic     صورة المحرّر تُحفظ بجانب المشروع
+     tool    v2416: أدوات المصمّم (jsx/tools.jsx): اسم أداةٍ من لائحتها وقِيَمها، وكلّها خطوة تراجعٍ واحدة
    لا يُمحى هنا إلّا ما كتبته هذه الدوالّ نفسها في مجلّدها المؤقّت.
    محرّك الإضافة قديم (Node 17 داخل After Effects 25): لا شيء أحدث منه، والمكتبات بأسمائها القديمة.
    ═════════════════════════════════════════════════════════════════ */
@@ -63,11 +64,13 @@ function make(o) {
   /* ═══ الكلام مع After Effects: أمرٌ باسمه وقيمُه، والأحرف العربيّة برموزها (يقرؤها خطأً كما هي) ═══ */
   const lit = v => JSON.stringify(v === undefined ? null : v).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
   const ask = (cmd, arg) => o.ev(`(typeof TakeFlowAE === 'undefined') ? '{"ok":false,"error":"no_jsx"}' : TakeFlowAE.run(${lit(cmd)}, ${lit(arg || {})})`);
-  function ae(cmd, arg) {
+  const askTool = (t, arg) => o.ev(`(typeof TakeFlowTools === 'undefined') ? '{"ok":false,"error":"no_jsx"}' : TakeFlowTools.run(${lit(t)}, ${lit(arg || {})})`);
+  const load = f => o.ev(`$.evalFile(new File(${lit(path.join(o.dir, 'jsx', f).replace(/\\/g, '/'))}))`);
+  function ae(cmd, arg, tool) {
     queued++; const run = async () => {
       busyAt = Date.now();
       try {
-        let s = String(await ask(cmd, arg)); if (/no_jsx/.test(s)) { await o.ev(`$.evalFile(new File(${lit(path.join(o.dir, 'jsx', 'takeflow.jsx').replace(/\\/g, '/'))}))`); s = String(await ask(cmd, arg)); }
+        const say = tool ? askTool : ask; let s = String(await say(cmd, arg)); if (/no_jsx/.test(s)) { await load('takeflow.jsx'); if (tool) await load('tools.jsx'); s = String(await say(cmd, arg)); }
         let r = null; try { r = JSON.parse(s); } catch (e) {} if (!r) throw err('ae', s.slice(0, 200)); if (!r.ok) throw err(String(r.error || 'ae'), r.why); return r.data;
       } finally { busyAt = 0; queued--; }
     };
@@ -154,6 +157,12 @@ function make(o) {
     const keep = new Set((a.keep || []).map(String)); let n = 0;
     for (const k of await F.readdir(renders).catch(() => [])) { if (!KEY.test(k) || keep.has(k)) continue; const d = path.join(renders, k), s = await F.stat(d).catch(() => null); if (s && (a.key === k || (!a.key && Date.now() - s.mtimeMs > 3 * DAY))) { await F.rm(d, { recursive: true, force: true }).catch(() => {}); n++; } } return { n };
   }
+  /* v2418 — قطعةٌ من ملفّ الرندر الذي كتبناه، لترسلها اللوحة عبر الإنترنت من البيت. لا مسار من الصفحة: مفتاح الرندر ومكان القطعة وحدهما */
+  async function part(a) {
+    if (!KEY.test(a.key)) throw err('bad'); const d = path.join(renders, a.key), w = await weigh(d, false), from = Math.floor(Number(a.from) || 0), to = Math.min(w.z, Math.floor(Number(a.to) || 0));
+    if (from < 0 || to < from || to - from > 8 * 1048576) throw err('bad'); const h = await F.open(path.join(d, w.files[0]), 'r');
+    try { const B = Buffer.alloc(to - from); let n = 0; while (n < B.length) { const r = await h.read(B, n, B.length - n, from + n); if (!r.bytesRead) throw err('cut'); n += r.bytesRead; } return { b: B.toString('base64'), z: w.z }; } finally { await h.close(); }
+  }
   const kept = async a => { if (!KEY.test(a.key)) throw err('bad'); const w = await weigh(path.join(renders, a.key), !!a.q).catch(() => null); return { ok: !!w, x: w && w.x, n: w && w.n }; };
 
   /* ═══ صورة المحرّر: بجانب المشروع إن حُفظ، وإلّا في «المستندات»، مرّةً واحدة ═══ */
@@ -169,10 +178,23 @@ function make(o) {
     return ae('pic', { file: f.replace(/\\/g, '/'), n: String(a.title || '') });
   }
 
+  /* إطارٌ من الكومب كما هو الآن، صورةً في مجلّد TakeFlow بجانب المشروع، ثمّ يُدلّ عليها */
+  async function still(a) {
+    const s = await ae('state', { last: lastComp }), home = s && s.proj && s.proj.p ? path.dirname(s.proj.p) : o.docs, dir = path.join(home, 'TakeFlow', 'stills'); await F.mkdir(dir, { recursive: true });
+    const d = new Date(), two = n => String(n).padStart(2, '0'), f = path.join(dir, 'frame_' + String(d.getFullYear()).slice(2) + two(d.getMonth() + 1) + two(d.getDate()) + '_' + two(d.getHours()) + two(d.getMinutes()) + two(d.getSeconds()) + '.png');
+    if (await stat(f)) throw err('exists'); await ae('still', { id: a.id, file: f.replace(/\\/g, '/') }, true);
+    for (let i = 0; i < 60; i++) { await nap(150); const b = await F.readFile(f).catch(() => null); if (b && wholePng(b)) { o.reveal(f); return { p: f }; } }
+    throw err('no_shot');
+  }
+  /* أداةٌ من لائحة tools.jsx. القِيَم تمرّ نصّاً مرمّزاً، والمسار لا تختاره الصفحة */
+  async function tool(a) {
+    const t = String(a.t || ''); if (!/^[a-z]{2,12}$/.test(t) || JSON.stringify(a).length > 20000) throw err('bad'); if (t === 'still') return still(a);
+    const r = await ae(t, Object.assign({}, a, { file: undefined }), true); setTimeout(() => { state().catch(() => {}); }, 60); return r;
+  }
   const only = cmd => async a => { const r = await ae(cmd, a); setTimeout(() => { state().catch(() => {}); }, 60); return r; };   /* تغيّر المشروع بيدنا: تُقرأ الحال فوراً */
   const C = {
     state: () => state(), look: a => ae('look', a), outs: a => ae('outs', a), make: only('make'), tie: only('tie'), untie: only('untie'), mark: only('mark'), show: only('show'),
-    shot, render, place, clean, kept, pic, bring,
+    shot, render, place, part, clean, kept, pic, bring, tool,
     pick: async a => { const p = await o.pick(String(a.title || ''), absolute(a.from) ? local(a.from, o.mac) : ''); return { p: absolute(p) ? p : '' }; },
     /* أيُكتب فيه؟ ملفٌّ فارغ يُكتب ويُمحى. ومجلّدٌ لم يُنشأ بعد يُنشأ عند الحفظ إن كان ما فوقه موجوداً */
     can: async a => { if (!absolute(a.dir)) return { ok: false, e: 'no_dir' }; try { const d = local(a.dir, o.mac), X = PX(d), s = await stat(d, 12000); if (!s) { if (!(await stat(X.dirname(d), 12000))) throw err(await gone(X, d, a.root)); return { ok: true, made: true }; } const t = X.join(d, '~tf_try' + Date.now().toString(36)); await within(F.writeFile(t, ''), 12000); await within(F.unlink(t), 12000); return { ok: true }; } catch (e) { return { ok: false, e: errOf(e) }; } },

@@ -13,7 +13,7 @@
    ═════════════════════════════════════════════════════════════════ */
 'use strict';
 const fs = require('fs'), path = require('path'), net = require('net'), crypto = require('crypto');
-const ID = 'tv.takeflow.ae', LIST = ['jsx/takeflow.jsx', 'work.js', 'host.js', 'index.html', 'config.json', 'CSXS/manifest.xml'], KEYS = [11, 12, 13, 14], MIN = 25, ASKS = ['idle', 'who', 'pass'];
+const ID = 'tv.takeflow.ae', LIST = ['jsx/takeflow.jsx', 'jsx/tools.jsx', 'work.js', 'host.js', 'index.html', 'config.json', 'CSXS/manifest.xml'], KEYS = [11, 12, 13, 14], MIN = 25, ASKS = ['idle', 'who', 'pass'];
 const F = fs.promises, fail = c => Object.assign(new Error(c), { code: c }), same = (a, b) => a.length === b.length && crypto.timingSafeEqual(a, b), sha = s => crypto.createHash('sha256').update(s).digest('hex');
 const originOf = u => { try { const x = new URL(String(u || '')); return x.protocol === 'https:' || (x.protocol === 'http:' && /^(?:localhost|127\.0\.0\.1)$/.test(x.hostname)) ? x.origin : ''; } catch (e) { return ''; } };
 

@@ -2014,8 +2014,8 @@ const OUT_REL = /^OUTSIDE[\\/]\d{6}_[a-z0-9-]{1,24}_[A-Z0-9]{3}$/, OUT_ID = /^[0
 const OUT = { q: null, ac: new Map(), beat: 0, t: null, wait: [2000, 5000, 10000, 20000, 30000], idle: 60000, off: 60000, dead: 150000 }, OUT_FILE = () => path.join(app.getPath('userData'), 'out-queue.json');
 const outLoad = () => { if (!OUT.q) { try { OUT.q = JSON.parse(fs.readFileSync(OUT_FILE(), 'utf8')).filter((x) => x && outGood(x)); } catch (e) { OUT.q = []; } OUT.q.forEach((x) => { if (x.st !== 'ok') x.st = 'part'; }); } return OUT.q; };   /* بعد التشغيل: القاعدة تقول ما بقي مطلوباً */
 const outSave = () => { try { fs.writeFileSync(OUT_FILE(), JSON.stringify(OUT.q.map((x) => Object.assign({}, x, { url: undefined, back: undefined })))); } catch (e) {} };
-const outGood = (x) => OUT_ID.test(x.id) && !!stRoot(x.root) && (x.own ? OUT_REL : ST_REL).test(x.rel) && !!matKind('a.' + x.x) && x.z > 0 && x.z <= 2 ** 40 && Number.isSafeInteger(x.z);
-const outDir = (x) => PX(x.root).join(x.root, ...x.rel.split(/[\\/]/), ...(x.own ? [] : ['MATERIAL'])), outPart = (x) => PX(x.root).join(outDir(x), '.tf-' + x.id.replace(/-/g, '') + '.part');
+const outGood = (x) => OUT_ID.test(x.id) && !!stRoot(x.root) && (x.own ? OUT_REL : ST_REL).test(x.rel) && !!matKind('a.' + x.x) && x.z > 0 && x.z <= 2 ** 40 && Number.isSafeInteger(x.z) && (!x.g || !x.own && OUT_G.test(x.g) && matKind('a.' + x.x) === 'video');
+const outDir = (x) => PX(x.root).join(x.root, ...x.rel.split(/[\\/]/), ...(x.own ? [] : [x.g ? 'GFX' : 'MATERIAL'])), outPart = (x) => PX(x.root).join(outDir(x), '.tf-' + x.id.replace(/-/g, '') + '.part');
 const outSay = (x) => ({ id: x.id, st: x.st, pct: x.pct || 0, e: x.e || '', f: x.f || '', d: x.d || 0, dir: x.rel });
 const outErr = (e) => { const c = e && e.code; return c === 'ENOSPC' || c === 'EDQUOT' ? 'no_space' : c === 'EACCES' || c === 'EPERM' ? 'denied' : /^(net|url|halt|size|gone|no_space)$/.test(c) ? c : 'off'; };
 const outX = (code) => Object.assign(new Error(code), { code });
@@ -2093,10 +2093,10 @@ ipcMain.handle('tf-out', async (ev, o) => {
   const op = String((o && o.op) || ''), Q = outLoad(), id = String((o && o.id) || ''), x = Q.find((q) => q.id === id);
   if (op === 'state') {   /* on: هذا الجهاز هو العامل الآن. لا؟ يتوقّف كلّ شيء، وما نزل يبقى للآخر */
     if (o.on === true) { OUT.beat = Date.now(); outRun(); } else if (o.on === false) { OUT.beat = 0; clearTimeout(OUT.t); for (const q of Q) { const a = OUT.ac.get(q.id); if (a) a.abort(); else if (!/^(ok|bad)$/.test(q.st)) q.st = 'part'; } }
-    return { ok: true, r2: true, list: Q.map(outSay) };   /* r2: يفهم روابط المخزن الثاني، فتعرف القاعدة أنّه ينزّل منه */
+    return { ok: true, r2: true, gfx: true, list: Q.map(outSay) };   /* r2: يفهم روابط المخزن الثاني، فتعرف القاعدة أنّه ينزّل منه */
   }
   if (op === 'get') {
-    const j = { id, root: stRoot(o.root), rel: String(o.rel || ''), own: o.own === true, z: Number(o.z), x: String(o.x || ''), p: /^P\d{2,3}$/.test(o.p) ? o.p : '', w: /^[a-z0-9-]{1,24}$/.test(o.w) ? o.w : '', src: o.src === 'TEAM' ? 'TEAM' : 'OUT' }, F = o.from && typeof o.from === 'object' ? { dir: String(o.from.dir || ''), f: String(o.from.f || '') } : null;
+    const j = { id, root: stRoot(o.root), rel: String(o.rel || ''), own: o.own === true, z: Number(o.z), x: String(o.x || ''), p: /^P\d{2,3}$/.test(o.p) ? o.p : '', w: /^[a-z0-9-]{1,24}$/.test(o.w) ? o.w : '', src: o.src === 'TEAM' ? 'TEAM' : 'OUT', g: o.g ? String(o.g) : '' }, F = o.from && typeof o.from === 'object' ? { dir: String(o.from.dir || ''), f: String(o.from.f || '') } : null;
     if (!outGood(j)) return { ok: false, error: 'bad_name' }; if (F && !(OUT_REL.test(F.dir) && F.f && F.f.length <= 200 && !/[\\/:*?"<>|\x00-\x1f]/.test(F.f) && !/^\./.test(F.f))) return { ok: false, error: 'bad_name' };
     const url = String(o.url || ''); if (!F && url && !OUT_URL.test(url)) return { ok: false, error: 'bad_url' };
     if (x && /^(ok|bad|have|check|load)$/.test(x.st)) return { ok: true, st: x.st };
@@ -2107,7 +2107,7 @@ ipcMain.handle('tf-out', async (ev, o) => {
   if (op === 'land') {
     if (!x || x.st !== 'have') return { ok: false, error: 'gone' }; x.st = 'land'; const X = PX(x.root), dir = outDir(x), [, a, code] = /^\d{6}_([a-z0-9-]+)_([A-Z0-9]+)$/.exec(x.rel.split(/[\\/]/).pop());
     const who = x.w.replace(/(^|-)([a-z])/g, (m, b, c) => b + c.toUpperCase()).replace(/^-+|-+$/g, ''), base = (x.own ? [x.src, who || 'Someone'] : [a, x.p, x.src, who]).filter(Boolean).join('_') + '_';
-    try { x.f = await matLand(X, dir, outPart(x), base, '_' + code + '.' + x.x); Object.assign(x, { st: 'ok', pct: 100 }); outSave(); return Object.assign({ ok: true }, outSay(x)); } catch (e) { Object.assign(x, { st: 'wait', e: outErr(e), next: Date.now() + OUT.off }); return { ok: false, error: x.e }; }
+    try { x.f = x.g ? await gfxLand(X, dir, outPart(x), x.g, x.x) : await matLand(X, dir, outPart(x), base, '_' + code + '.' + x.x); Object.assign(x, { st: 'ok', pct: 100 }); outSave(); return Object.assign({ ok: true }, outSay(x)); } catch (e) { Object.assign(x, { st: 'wait', e: outErr(e), next: Date.now() + OUT.off }); return { ok: false, error: x.e }; }
   }
   if (op === 'hold') { for (const q of Q.filter((y) => (Array.isArray(o.ids) ? o.ids : []).includes(y.id) && !/^(ok|bad)$/.test(y.st))) { const a = OUT.ac.get(q.id); if (a) a.abort(); else q.st = 'part'; } return { ok: true }; }   /* ينزّله الكمبيوتر الآخر: ما كُتب يبقى له */
   if (op === 'stop') { for (const q of Q.filter((y) => (Array.isArray(o.ids) ? o.ids : []).includes(y.id))) await outDrop(q); outSave(); return { ok: true }; }
@@ -2115,7 +2115,7 @@ ipcMain.handle('tf-out', async (ev, o) => {
   return { ok: false, error: 'bad_op' };
 });
 ipcMain.handle('tf-desk-caps', (ev) => fromApp(ev)
-  ? { v: '1.9.36', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, inmeLive: true, newsPage: true, sizes: true, pinGlass: true, idle: true, station: true, mat: true, play: true, aeSet: true, avidWin: true, inews2: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true, out: true }
+  ? { v: '1.9.37', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, inmeLive: true, newsPage: true, sizes: true, pinGlass: true, idle: true, station: true, mat: true, play: true, aeSet: true, avidWin: true, inews2: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true, out: true }
   : {});
 /* 1.9.1 (v715) — «أعد التسمية» من تقرير الاستلام: في المجلّد نفسه وحده داخل جذر المصدر · اسمٌ آمن بلا مسار ولا امتدادٍ آخر ·
    لا يكتب فوق ملفٍّ موجود. الوكيل يرى الاسم الجديد في دورته التالية فيستلمه بقاعدته. */
@@ -2133,6 +2133,20 @@ ipcMain.handle('tf-agent-rename', async (ev, p, to) => {
   catch (e) { return { ok: false, error: e && e.code === 'ENOENT' ? 'not_found' : 'failed' }; }
 });
 
+
+/* ═══ 1.9.37 (v2418) — رندرٌ من البيت ينزل في GFX (قسمه وحده: ليس من «مواد الطلب» ولا من تنزيل المواد من الخارج) ═══ */
+/* 1.9.37 (v2418) — رندرٌ أرسله المصمم من بيته: ينزل في GFX باسمه (ومراقب المجلّد يسلّم الفقرة حين يراه)، لا في MATERIAL. لا يكتب فوق ملفٍّ: الاسم المأخوذ يأخذ النسخة التالية */
+const OUT_G = /^[A-Za-z0-9][A-Za-z0-9_-]{2,150}$/;
+async function gfxLand(X, dir, part, base, x) {
+  const taken = new Set((await within(fs.promises.readdir(dir), 12000)).filter((n) => !/^[.~]/.test(n)).map((n) => n.replace(/\.[A-Za-z0-9]{2,5}$/, '').toLowerCase())); let b = base, f = '';
+  for (let i = 0; i < 200 && !f; i++) {
+    while (taken.has(b.toLowerCase())) b = /_v\d+(?=_|$)/i.test(b) ? b.replace(/_v(\d+)(?=_|$)/i, (_, v) => '_v' + (Number(v) + 1)) : b + '_v2';
+    try { await (await within(fs.promises.open(X.join(dir, b + '.' + x), 'wx'), 8000)).close(); f = b + '.' + x; } catch (e) { if (!e || e.code !== 'EEXIST') throw e; taken.add(b.toLowerCase()); }
+  }
+  if (!f) throw Object.assign(new Error('off'), { code: 'off' });
+  try { await within(fs.promises.rename(part, X.join(dir, f)), 15000); } catch (e) { try { await fs.promises.unlink(X.join(dir, f)); } catch (er) {} throw e; }
+  return f;
+}
 
 /* ═══ 1.2.1 — الطباعة: PDF مباشرٌ إلى «التنزيلات» بلا نافذةٍ منبثقة ═══
    كان البرنامج يفتح about:blank ليطبع، والغلاف يبعث كلّ نافذةٍ غريبةٍ إلى النظام فيقول ويندوز

@@ -173,6 +173,8 @@
   CMD.info = function () { return { ver: String(app.version), name: String(app.buildName || '') }; };
 
   $.global.TakeFlowAE = {
+    /* what tools.jsx builds on: the same answer shape, the same undo step, the same way to find a comp */
+    lib: { out: out, esc: esc, fail: fail, comp: comp, grouped: grouped, named: named },
     run: function (cmd, arg) {
       try { if (!CMD.hasOwnProperty(cmd)) { fail('no_cmd'); } return '{"ok":true,"data":' + out(CMD[cmd](arg || {})) + '}'; }
       catch (e) { return '{"ok":false,"error":' + esc(e.tf || 'ae') + ',"why":' + esc(String(e.message || e).substring(0, 300)) + ',"line":' + (Number(e.line) || 0) + '}'; }
