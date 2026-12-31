@@ -545,7 +545,7 @@ else {
    فمن عبث بإعدادات المحطة لا يستطيع أن يدفع برنامجاً غريباً إلى أجهزة الغرفة. */
 let UPD = { state: 'idle', version: '', percent: 0, error: '', at: 0, configured: false, updater: null, feed: '', wired: false, ready: Promise.resolve(), via: '' };
 function updSend() { try { if (win && !win.isDestroyed()) win.webContents.send('tf-update-state', updState()); } catch (e) {} }
-function updState() { return { state: UPD.state, version: UPD.version, percent: UPD.percent, got: UPD.got || 0, total: UPD.total || 0, error: UPD.error, at: UPD.at, configured: UPD.configured, current: app.getVersion(), feed: UPD.feed }; }
+function updState() { return { state: UPD.state, version: UPD.version, percent: UPD.percent, got: UPD.got || 0, total: UPD.total || 0, error: UPD.error, at: UPD.at, configured: UPD.configured, current: app.getVersion(), feed: UPD.feed, why: UPD.why || '' }; }
 /* 1.4.2 — المصدر من قائمةٍ ثابتة في التطبيق لا من الصفحة: كان يُقبل أيّ مستودعٍ على GitHub وأيّ مشروعٍ على Supabase —
    فمن يصل إلى إعدادات المحطّة (أو إلى صفحتها بثغرة) يدفع مثبّتاً من حسابه إلى كلّ أجهزة الغرفة، وelectron-updater
    يتحقّق من بصمة latest.yml القادم من المصدر نفسه. الآن: مستودع TakeFlow وحده، وتخزين مشروع المحطة المعروف وحده
@@ -713,6 +713,7 @@ async function updateCheck(why) {
   try { await UPD.ready; } catch (e) {}                              /* الوسيط المحلّيّ يُفتح أوّلاً */
   if (!UPD.configured) return updState();
   if (UPD.state === 'ready' || UPD.state === 'downloading' || UPD.state === 'checking') return updState();
+  UPD.why = String(why || '');   /* 1.9.38 — من طلب الفحص: الصفحة تقول النتيجة لمن ضغط، وتسكت عن الفحص الذي يجري وحده */
   try { await UPD.updater.checkForUpdates(); } catch (e) { UPD.state = 'error'; UPD.error = String((e && e.message) || e).slice(0, 200); updSend(); }
   return updState();
 }
@@ -1701,6 +1702,15 @@ const ST_REL = /^(?:PROGRAMS[\\/])?[A-Za-z0-9][A-Za-z0-9-]{0,47}[\\/]\d{6}_[a-z0
 const ST_SUB = ['GFX', 'MONTAGE', 'MATERIAL'];
 const stRoot = (v) => { v = String(v || '').trim().replace(/(.)[\\/]+$/, '$1'); return PATH_OK.test(v) && !/(^|[\\/])\.{1,2}([\\/]|$)/.test(v) ? v : ''; };
 let stBlock = -1;
+/* 1.9.38 (v2431) — الكمبيوتر الذي يعمل للمحطّة لا ينام ولا يُبطئ ويندوز نافذته: القرص (st) أو قراءة iNews (inews)، ويُترك حين لا يبقى سبب */
+const AWAKE = new Set();
+function awakeSet(why, on) {
+  if (on) AWAKE.add(why); else AWAKE.delete(why);
+  const any = AWAKE.size > 0;
+  try { if (win && !win.isDestroyed()) win.webContents.setBackgroundThrottling(!any && !SCREEN); } catch (e) {}
+  try { if (any && stBlock < 0) stBlock = powerSaveBlocker.start('prevent-app-suspension'); else if (!any && stBlock >= 0) { powerSaveBlocker.stop(stBlock); stBlock = -1; } } catch (e) {}
+  return any;
+}
 async function stTest(root) {
   const X = PX(root), out = { ok: false, open: false, write: false, latin: /^[\x20-\x7e]+$/.test(root) }, f = X.join(root, '.takeflow-test-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) + '.txt');
   try { out.open = (await within(fs.promises.stat(root), 8000)).isDirectory(); } catch (e) { out.error = errOf(e); return out; }
@@ -1822,8 +1832,7 @@ ipcMain.handle('tf-station', async (ev, o) => {
   const op = String((o && o.op) || '');
   if (op === 'hold') {   /* ويندوز يُبطئ النافذة المخفيّة ويُنيم الجهاز: كمبيوتر المحطّة لا */
     const on = o.on === true;
-    try { if (win && !win.isDestroyed()) win.webContents.setBackgroundThrottling(!on); } catch (e) {}
-    try { if (on && stBlock < 0) stBlock = powerSaveBlocker.start('prevent-app-suspension'); else if (!on && stBlock >= 0) { powerSaveBlocker.stop(stBlock); stBlock = -1; } } catch (e) {}
+    awakeSet('st', on);
     return { ok: true, on };
   }
   const root = stRoot(o && o.root); if (!root) return { ok: false, error: 'bad_path' };
@@ -2006,6 +2015,12 @@ ipcMain.handle('tf-play', async (ev, o) => {
   } catch (e) { return { ok: false, error: e && e.code === 'ENOTDIR' ? 'not_dir' : errOf(e) }; }
   return { ok: false, error: 'bad_op' };
 });
+/* ═══ 1.9.38 (v2434) — مكتبة المحطة: مجلد الصور على الشبكة. كل العمل في stlib.js: لا يُمحى ملف ولا يُكتب فوقه */
+let slX = null;
+const slMake = () => slX || (slX = require('./stlib.js').make({ PX, within, errOf, stRoot, ffmpegPath, spawn, test: stTest, pick: async () => {
+  try { const r = await dialog.showOpenDialog(win, { title: 'مجلد مكتبة المحطة على الشبكة', properties: ['openDirectory'] }); if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, error: 'canceled' };
+    return PATH_OK.test(r.filePaths[0]) ? { ok: true, path: r.filePaths[0] } : { ok: false, error: 'bad_path' }; } catch (e) { return { ok: false, error: 'dialog' }; } } }));
+ipcMain.handle('tf-lib', async (ev, o) => { if (!fromApp(ev)) return { ok: false, error: 'origin' }; try { return await slMake()(o); } catch (e) { return { ok: false, error: errOf(e) }; } });
 /* ═══ 1.9.33 (v2261) — مواد من الخارج: كمبيوتر المحطّة ينزّلها من الإنترنت إلى مجلّد الطلب ويفحصها. وما لا طلب له ينزل في OUTSIDE ═══
    · get هذا الملفّ مطلوب (أو عنوانٌ جديد له) · state أين وصل كلّ واحد، وهي نبضة الصفحة: توقّفت دقيقتين ونصفاً؟ يتوقّف التنزيل · land كلّ شيءٍ تمام، خذ اسمك · stop أُزيل: لا يُكتب · hold ينزّله الآخر · ack قالته الصفحة للقاعدة
    · انقطع النت أو أُطفئ الجهاز: ما نزل يبقى في .tf-….part بجانب مكانه، ويكمل من حيث توقّف، ولو أكمله الجهاز الاحتياطيّ.
@@ -2115,7 +2130,7 @@ ipcMain.handle('tf-out', async (ev, o) => {
   return { ok: false, error: 'bad_op' };
 });
 ipcMain.handle('tf-desk-caps', (ev) => fromApp(ev)
-  ? { v: '1.9.37', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, inmeLive: true, newsPage: true, sizes: true, pinGlass: true, idle: true, station: true, mat: true, play: true, aeSet: true, avidWin: true, inews2: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true, out: true }
+  ? { v: '1.9.38', pin: true, comfyNet: true, comfyInfo: true, asrModels: true, ctx: true, llm: true, vision: true, comfy: true, asr: asrReady(), sys: true, agentTest: true, oldDir: true, dayStart: true, llmImport: true, llmCpu: true, oldClean: true, inews: true, popLock: true, pinSet: true, splash: SPLASH_ON, boot: true, splashPhotos: true, splashLogin: true, auto: !!MEDIA.root && PATH_OK.test(MEDIA.root), avid: !!MEDIA.avidWatch && PATH_OK.test(MEDIA.avidWatch), paths: !!CFG.openPaths, reveal: true, version: app.getVersion(), updates: UPD.configured, agent: !CFG.agentPaused, agentOn: AGENT.on, bkMirror: true, bkFiles: true, bkFilesRestore: true, inewsMe: true, asrGet: true, deep: true, inmeLive: true, newsPage: true, sizes: true, pinGlass: true, idle: true, station: true, mat: true, play: true, aeSet: true, stlib: true, avidWin: true, inews2: true, devtools: DEVTOOLS, safePaths: true, screen: SCREEN, pullPause: true, cred: credCan(), gallery: true, dragOut: true, out: true }
   : {});
 /* 1.9.1 (v715) — «أعد التسمية» من تقرير الاستلام: في المجلّد نفسه وحده داخل جذر المصدر · اسمٌ آمن بلا مسار ولا امتدادٍ آخر ·
    لا يكتب فوق ملفٍّ موجود. الوكيل يرى الاسم الجديد في دورته التالية فيستلمه بقاعدته. */
@@ -2990,6 +3005,7 @@ function inState() {
     accts: inAcctList().filter((a) => a.user).map((a) => Object.assign({ user: a.user, hasPassword: !!a.password }, a.password ? inLinkSt((INEWS.mem.as || {})[a.user], !!(INEWS.timer && INEWS.mem.cur && INEWS.mem.cur.user === a.user)) : { st: 'nopw', code: '', at: 0 })),
     links: c.hosts.map((h) => { const p = inews.parseHost(h), k = p ? p.host + ':' + p.port : h; return Object.assign({ host: h }, inLinkSt((INEWS.mem.hs || {})[k], !!(INEWS.timer && INEWS.mem.cur && INEWS.mem.cur.host === k))); }),
     demoHost: INEWS.demo ? INEWS.demo.host : '', demoQueues: INEWS.demo ? INEWS.demo.queues.map((q) => ({ q: q.q, bulletin: q.bulletin })) : [],
+    pc: seg(require('os').hostname() || '', 60), stand: !!INEWS.stand, awake: AWAKE.has('inews'),   /* 1.9.38 (v2431) */
     hasPassword: !!INEWS.pw, body: !!c.body, demo: !!INEWS.demo, canStore: credCan(), lastAt: INEWS.lastAt, lastOk: INEWS.lastOk, lastError: INEWS.lastError, host: INEWS.host, polls: INEWS.polls, running: INEWS.running, counts: INEWS.counts };
 }
 function inSave() {
@@ -3029,12 +3045,18 @@ async function inTick() {
   return out;
 }
 function inStart() {
-  if (INEWS.timer) clearInterval(INEWS.timer);
   INEWS.mem = {}; INEWS.spareAt = 0;   /* 1.9.32 (v2255) — إعدادٌ جديد: يبدأ من الحساب الأوّل والعنوان الأوّل */
-  INEWS.timer = setInterval(() => { inTick().catch(() => {}); }, INEWS.cfg.everyMs);
+  awakeSet('inews', true);
+  inEvery();
   inTick().catch(() => {});
 }
-function inStop() { if (INEWS.timer) clearInterval(INEWS.timer); INEWS.timer = null; }
+/* 1.9.38 (v2431) — الكمبيوتر الاحتياطيّ يقرأ أهدأ (كلّ عشرين ثانية) ليبقى جاهزاً بلا ثقلٍ على iNews. الصفحة تقول من يقرأ للفريق */
+const IN_STAND_MS = 20000;
+function inEvery() {
+  if (INEWS.timer) clearInterval(INEWS.timer);
+  INEWS.timer = setInterval(() => { inTick().catch(() => {}); }, INEWS.stand ? Math.max(IN_STAND_MS, INEWS.cfg.everyMs) : INEWS.cfg.everyMs);
+}
+function inStop() { if (INEWS.timer) clearInterval(INEWS.timer); INEWS.timer = null; awakeSet('inews', false); }
 /* عند التشغيل: الإعداد المحفوظ وكلمة المرور المشفّرة — ويبدأ وحده إن كان الجسر مفعَّلاً على هذا الجهاز */
 function inBoot() {
   const saved = (CFG.inews && typeof CFG.inews === 'object') ? CFG.inews : null; if (!saved) return;
@@ -3044,6 +3066,7 @@ function inBoot() {
   if (v.cfg.on && v.cfg.hosts.length && v.cfg.user && INEWS.pw && v.cfg.queues.length) inStart();
 }
 app.on('ready', () => { try { inBoot(); } catch (e) { console.error('inews boot', e.message); } });
+app.on('ready', () => { try { powerMonitor.on('resume', () => { if (INEWS.timer) inTick().catch(() => {}); }); } catch (e) {} });   /* 1.9.38 — أُيقظ الكمبيوتر بيد أحد: يقرأ فوراً */
 app.on('before-quit', () => { inStop(); inDemoStop().catch(() => {}); });
 ipcMain.handle('tf-inews-set', (ev, o) => {
   if (!fromApp(ev)) return { ok: false, error: 'origin' };
@@ -3056,6 +3079,13 @@ ipcMain.handle('tf-inews-set', (ev, o) => {
   inSave(); INEWS.cache.clear();   /* 1.9.23 — إعدادٌ جديد (حقل المادّة أو الطوابير): الذاكرة تُبنى من جديد */
   if (v.cfg.on) inStart(); else { inStop(); INEWS.mem = {}; }
   return Object.assign({ ok: true, saved: inOnDisk() }, inState());
+});
+ipcMain.handle('tf-inews-lead', (ev, o) => {   /* 1.9.38 (v2431) — lead: هذا الكمبيوتر يقرأ للفريق الآن · وإلّا فهو احتياطيّ جاهز */
+  if (!fromApp(ev)) return { ok: false, error: 'origin' };
+  const stand = !!(o && o.lead === false), was = !!INEWS.stand;
+  INEWS.stand = stand;
+  if (INEWS.timer && was !== stand) { inEvery(); if (!stand) inTick().catch(() => {}); }
+  return Object.assign({ ok: true }, inState());
 });
 ipcMain.handle('tf-inews-state', (ev) => fromApp(ev) ? Object.assign({ ok: true }, inState()) : { ok: false, error: 'origin' });
 ipcMain.handle('tf-inews-stop', (ev) => {
@@ -3426,9 +3456,13 @@ ${code ? `<p dir="ltr" style="font-size:12px;opacity:.55;margin:10px 0 0">${esc(
 ${crash ? '' : `<p style="font-size:13px;opacity:.6;margin-top:10px">المحاولة التالية بعد <b id="n">${arD(15)}</b> ثانية</p><p lang="en" dir="ltr" style="font-size:13px;opacity:.6;margin:2px 0 0">Next try in <b id="ne">15</b> seconds</p>`}
 </main><script>const T=${JSON.stringify(String(target))};${auto}</script></body></html>`);
 }
-/* التحديث الفاشل: يُعاد بعد نصف ساعة (كان ينتظر الدورة التالية بعد ستّ ساعات) — مرّةً لكلّ خطأ */
-let UPD_RETRY = null;
-setInterval(() => { if (UPD.state === 'error' && UPD.configured && !UPD_RETRY) UPD_RETRY = setTimeout(() => { UPD_RETRY = null; updateCheck('retry').catch(() => {}); }, 30 * 60000); }, 60000);
+/* 1.9.38 (v2424) — التحديث الفاشل: يُعاد بعد 10 دقائق، ثم ساعة، ثم كل ست ساعات (كان كل نصف ساعة، ومع كل مرة رسالة) */
+let UPD_RETRY = null, UPD_FAILS = 0;
+const updWait = (n) => (n < 1 ? 10 : n < 2 ? 60 : 360) * 60000;
+setInterval(() => {
+  if (UPD.state !== 'error') { if (UPD.state !== 'checking') UPD_FAILS = 0; return; }
+  if (UPD.configured && !UPD_RETRY) UPD_RETRY = setTimeout(() => { UPD_RETRY = null; updateCheck('retry').catch(() => {}); }, updWait(UPD_FAILS++));
+}, 60000);
 
 /* ④ takeflow://open/<مسار> */
 const DEEP_RE = /^takeflow:\/\/open\/([A-Za-z0-9/_-]{1,120})\/?$/i;

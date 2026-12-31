@@ -83,6 +83,9 @@ contextBridge.exposeInMainWorld('tfDesktop', {
     data: { name: String((o && o.data && o.data.name) || '').slice(0, 80), name_en: String((o && o.data && o.data.name_en) || '').slice(0, 80), pass: String((o && o.data && o.data.pass) || '').slice(0, 200), error: String((o && o.data && o.data.error) || '').slice(0, 40) } }),
   mat: (o) => ipcRenderer.invoke('tf-mat', { op: ['gen', 'put', 'state', 'ack', 'drop', 'again'].includes(o && o.op) ? o.op : '', root: String((o && o.root) || '').slice(0, 300), own: String((o && o.own) || '').slice(0, 80), rel: String((o && o.rel) || '').slice(0, 160), req: String((o && o.req) || '').slice(0, 40), id: String((o && o.id) || '').slice(0, 20),
     items: Array.isArray(o && o.items) ? o.items.slice(0, 40).map((x) => ({ t: String((x && x.t) || '').slice(0, 40), id: String((x && x.id) || '').slice(0, 20), p: String((x && x.p) || '').slice(0, 5), k: String((x && x.k) || '').slice(0, 6) })) : [] }),
+  /* 1.9.38 (v2434) — مكتبة المحطة: مجلد الصور على الشبكة، من كمبيوتر المحطة */
+  lib: (o) => ipcRenderer.invoke('tf-lib', { op: ['test', 'pick', 'mk', 'scan', 'read', 'put', 'copy', 'copyst'].includes(o && o.op) ? o.op : '', root: String((o && o.root) || '').slice(0, 300), to: String((o && o.to) || '').slice(0, 300), day: String((o && o.day) || '').slice(0, 10), gen: String((o && o.gen) || '').slice(0, 40),
+    dirs: Array.isArray(o && o.dirs) ? o.dirs.slice(0, 40).map((x) => String(x).slice(0, 80)) : [], rel: String((o && o.rel) || '').slice(0, 400), full: !!(o && o.full === true), dir: String((o && o.dir) || '').slice(0, 80), sub: String((o && o.sub) || '').slice(0, 120), name: String((o && o.name) || '').slice(0, 180), hash: String((o && o.hash) || '').slice(0, 40), b: o && o.b instanceof Uint8Array ? o.b : null }),
   /* 1.9.33 (v2261) — مواد من الخارج: كمبيوتر المحطّة ينزّلها إلى مجلّد الطلب ويفحصها */
   out: (o) => { const S = (k, n) => String((o && o[k]) || '').slice(0, n), F = o && o.from; return ipcRenderer.invoke('tf-out', { op: ['state', 'get', 'land', 'stop', 'hold', 'ack'].includes(o && o.op) ? o.op : '', on: o && typeof o.on === 'boolean' ? o.on : null, id: S('id', 40), root: S('root', 300), rel: S('rel', 160), own: !!(o && o.own === true),
     z: Number((o && o.z) || 0), x: S('x', 6), p: S('p', 5), w: S('w', 24), src: S('src', 5), g: S('g', 151), url: S('url', 2000), from: F && typeof F === 'object' ? { dir: String(F.dir || '').slice(0, 120), f: String(F.f || '').slice(0, 200) } : null, ids: Array.isArray(o && o.ids) ? o.ids.slice(0, 60).map((x) => String(x).slice(0, 40)) : [] }); },
@@ -132,6 +135,7 @@ contextBridge.exposeInMainWorld('tfDesktop', {
   /* 1.9.6 (v752) — جسر iNews على هذا الجهاز: الإعداد (كلمةٌ فارغة تُبقي المحفوظة) · الحالة (بلا كلمة المرور أبداً) · اختبار الاتصال · الإيقاف */
   inewsSet: (o) => ipcRenderer.invoke('tf-inews-set', inewsArg(o)),
   inewsState: () => ipcRenderer.invoke('tf-inews-state'),
+  inewsLead: (on) => ipcRenderer.invoke('tf-inews-lead', { lead: on !== false }),   /* 1.9.38 (v2431) — من يقرأ للفريق ومن يبقى احتياطيا */
   inewsTest: (o) => ipcRenderer.invoke('tf-inews-test', inewsArg(o)),
   inewsStop: () => ipcRenderer.invoke('tf-inews-stop'),
   inewsDiscover: (o) => ipcRenderer.invoke('tf-inews-discover', inewsArg(o)),   /* 1.9.23 (v1793) — اكتشف النشرات */
