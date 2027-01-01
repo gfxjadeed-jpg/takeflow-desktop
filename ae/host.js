@@ -36,6 +36,11 @@
     if (CFG.pipe) return; try { var p = process_(), path = node('path'), base = p.platform === 'win32' ? path.join(p.env.APPDATA, 'Adobe', 'CEP', 'extensions') : path.join(node('os').homedir(), 'Library', 'Application Support', 'Adobe', 'CEP', 'extensions'), c = JSON.parse(node('fs').readFileSync(path.join(base, 'tv.takeflow.ae', 'config.json'), 'utf8')) || {};
       if (c.pipe && c.key && stationOf(c.station) === CFG.station) { CFG.pipe = c.pipe; CFG.key = c.key; CFG.dev = CFG.dev || c.dev; CFG.desk = CFG.desk || c.desk; } } catch (e) {}
   }
+  /* 1.9.39 — اسمٌ ثابت لهذا الكمبيوتر في ملفٍّ لنا: بلاه كان الاسم في ذاكرة اللوحة وحدها، فيضيع حين يمحوها After Effects ويُطلب رمز تيليغرام من جديد */
+  function device() {
+    if (CFG.dev) return; try { var p = process_(), path = node('path'), fs = node('fs'), home = node('os').homedir(), d = path.join(p.platform === 'win32' ? p.env.APPDATA || home : p.platform === 'darwin' ? path.join(home, 'Library', 'Application Support') : path.join(home, '.config'), 'TakeFlow AE'), f = path.join(d, 'device'), v = '';
+      try { v = String(fs.readFileSync(f, 'utf8')).trim(); } catch (e) {} if (!/^[a-f0-9]{24}$/.test(v)) { v = node('crypto').randomBytes(12).toString('hex'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(f, v); } CFG.dev = v; } catch (e) {}
+  }
   function process_() { return window.cep_node ? window.cep_node.process : window.process; }
 
   window.addEventListener('message', function (e) {
@@ -79,5 +84,5 @@
   var CFG = {}; if (!cep || !node) { show('<b>TakeFlow</b><p>' + L('تُفتح هذه اللوحة من داخل After Effects.', 'This panel opens inside After Effects.') + '</p>'); return; }
   try { var dir = up(), fs = node('fs'), path = node('path'); try { CFG = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')) || {}; } catch (e) {} try { EXT = (/ExtensionBundleVersion="([\d.]+)"/.exec(fs.readFileSync(path.join(dir, 'CSXS', 'manifest.xml'), 'utf8')) || [])[1] || EXT; } catch (e) {} }
   catch (e) { show('<b>' + L('اللوحة لم تفتح', 'The Panel Did Not Open') + '</b><p>' + L('ملف من الإضافة ناقص. افتح TakeFlow على هذا الكمبيوتر فيعيد تركيبها، ثم أغلق اللوحة وافتحها.', 'A file of the extension is missing. Open TakeFlow on this computer and it installs it again, then close the panel and open it.') + '</p>'); return; }
-  CFG.station = stationOf(CFG.station); borrow(); origin = CFG.station || stationOf(mem.get('station')); if (origin) load(); else where();
+  CFG.station = stationOf(CFG.station); borrow(); device(); origin = CFG.station || stationOf(mem.get('station')); if (origin) load(); else where();
 })();
